@@ -1,0 +1,225 @@
+// Package config holds the runner's settings: built-in defaults, overridden by
+// a JSON file (%APPDATA%/gemini-runner/config.json or --config), overridden by
+// command-line flags.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/QueenRose4444/gemini-runner/internal/policy"
+)
+
+// Ask says how questions about commands outside the safe list are answered.
+type Ask struct {
+	// Via: "claude" (a tool-less `claude -p` call), "file" (write a question
+	// file and wait for `gemini-runner answer`), or "deny" (refuse all).
+	Via            string `json:"via"`
+	Model          string `json:"model"`
+	Effort         string `json:"effort"`
+	TimeoutSeconds int    `json:"timeoutSeconds"`
+	// ClaudeExe is the claude CLI to run for Via "claude".
+	ClaudeExe string `json:"claudeExe"`
+}
+
+// Review says how the finished job is reviewed.
+type Review struct {
+	// Via: "claude" (a read-only `claude -p` review written to review.md),
+	// "chat" (no review; the calling chat reviews diff.patch and report.md),
+	// or "none".
+	Via            string `json:"via"`
+	Model          string `json:"model"`
+	Effort         string `json:"effort"`
+	TimeoutMinutes int    `json:"timeoutMinutes"`
+}
+
+// Config is every setting the runner reads.
+type Config struct {
+	Review            Review       `json:"review"`
+	AgyExe            string       `json:"agyExe"`
+	Model             string       `json:"model"`
+	Effort            string       `json:"effort"`
+	Mode              string       `json:"mode"`
+	JobsDir           string       `json:"jobsDir"`
+	JobTimeoutMinutes int          `json:"jobTimeoutMinutes"`
+	MaxDenies         int          `json:"maxDenies"`
+	Ask               Ask          `json:"ask"`
+	Rules             policy.Rules `json:"rules"`
+	// ExtraSafe is added to Rules.Safe (so a config file can extend the
+	// defaults instead of replacing them).
+	ExtraSafe []string `json:"extraSafe"`
+	ExtraDeny []string `json:"extraDeny"`
+}
+
+// DefaultSafe: commands that only build, test, format or read.
+var DefaultSafe = []string{
+	// Only checked after the line is plain (no quotes, braces, parentheses,
+	// $, @, redirects to files) and every path argument is inside the project.
+	// Note: test and build commands run the project's own code, which the
+	// agent can edit; the review is what catches abuse of that.
+	//
+	// No PowerShell cmdlets and no shell readers (cat, ls, rg, ...): cmdlet
+	// arguments can be provider paths (FileSystem::, Env:, HKCU:), arrays
+	// or come from the pipeline, which text checks cannot follow (second
+	// review, 3 Dec). Gemini reads files with its own view_file, grep_search
+	// and list_dir tools, which need no command.
+	`go (build|test|vet|fmt|version|doc)( .*)?`,
+	`go env( [A-Z0-9_ ]+)?`,
+	`go mod (tidy|verify|why|graph)( .*)?`,
+	`gofmt( .*)?`,
+	`staticcheck( .*)?`,
+	`golangci-lint run( .*)?`,
+	`cargo (build|test|check|clippy|fmt|tree|metadata)( .*)?`,
+	`(npm|pnpm|yarn) (test|run (build|test|lint|typecheck|check))( .*)?`,
+	// pytest with only common flags and test paths (-p would load a plugin)
+	`((python|py|python3) -m )?pytest( (-q|-v|-vv|-x|-s|--tb=[a-z]+|--lf|--ff|[A-Za-z0-9_.][A-Za-z0-9_./\\-]*\.py|[A-Za-z0-9_.][A-Za-z0-9_./\\-]*/))*`,
+	`git (status|diff|log|show|ls-files|rev-parse|blame|describe)( .*)?`,
+	`pwd|Get-Location`,
+	// output filters for a pipeline: a bare pattern or a count, nothing else
+	`(Select-String|sls) [A-Za-z0-9_.-]+`,
+	`Select-Object -(First|Last) [0-9]+`,
+	`Out-Null`,
+}
+
+// DefaultDeny: never allowed, whoever asks. Matched anywhere in the line.
+var DefaultDeny = []string{
+	// tree-changing git (only the orchestrating chat commits)
+	`\bgit(\.exe)?\s+(-\S+\s+)*(commit|push|reset|checkout|switch|restore|stash|rebase|merge|pull|fetch|clean|rm|mv|cherry-pick|revert|am|apply|tag|worktree|submodule|filter-branch|filter-repo|update-ref|update-index|gc|prune|reflog\s+expire|init|clone|remote|config)\b`,
+	`\bgit(\.exe)?\s+branch\s+(-\S*[dDmMcCf]|--delete|--move|--force)`,
+	`\bgit(\.exe)?\s+-c\b`,
+	// git options that write files or run programs
+	// (abbreviated long options and the attached -O<pager> form included)
+	`\bgit(\.exe)?\b.*\s(--(out|open|ext|exec|git-d|work-t|upload|receive|textc)\S*|(?-i:-O)\S*)`,
+	// ripgrep options that run programs
+	`\brg(\.exe)?\b.*\s--(pre|hostname-bin)\b`,
+	// go: external linker and file overlays; cargo: config overrides
+	`\bgo(\.exe)?\b.*-(extld|extldflags|overlay)\b`,
+	`\bcargo(\.exe)?\b.*\s(--config|-Z)\b`,
+	`\bgo(\.exe)?\s+env\s+.*-[wu]\b`,
+	// publishing and uploads
+	`\b(npm|pnpm|yarn|cargo)\s+publish\b`,
+	`\bdocker\s+(push|login)\b`,
+	`\bgh\s+(pr|release|repo|api|gist|secret|workflow)\b`,
+	`\bcurl\b.*\s(-T|--upload-file|-d|--data\S*|-F|--form|-X\s*(POST|PUT|PATCH|DELETE))\b`,
+	`\bInvoke-(WebRequest|RestMethod)\b.*-Method\s+(Post|Put|Patch|Delete)`,
+	`\b(scp|sftp|rsync|ftp)\b`,
+	`\b(wrangler|docker-sync)\b`,
+	// Antigravity's own settings, and skipping its permissions
+	`antigravity-cli[\\/]+settings\.json`,
+	`--dangerously-skip-permissions`,
+	// ending processes by name
+	`\btaskkill\b.*\s/IM\b`,
+	`\bStop-Process\b.*-(Name|ProcessName)\b`,
+	`\b(pkill|killall)\b`,
+	// system-level changes
+	`\b(shutdown|diskpart|bcdedit|format\.com|cipher\s+/w|vssadmin|wmic)\b`,
+	`\breg(\.exe)?\s+(add|delete|import)\b`,
+	`\b(Set|New|Remove)-ItemProperty\b.*\b(HKLM|HKCU|Registry)`,
+	`\bSet-ExecutionPolicy\b`,
+	`\b(runas|sudo|gsudo)\b`,
+	`\b(winget|choco|scoop)\s+(install|uninstall|upgrade)\b`,
+	`\bnpm\s+(install|i|uninstall)\s+(-g|--global)\b`,
+	`\bgo(\.exe)?\s+install\b`,
+	`\bgo(\.exe)?\s+\w+\b.*--?(toolexec|exec|vettool)\b`,
+	`\bGOFLAGS\b`,
+	`\bcargo(\.exe)?\s+install\b`,
+	`\bsetx\b`,
+	`\b(net\s+(user|localgroup|share)|netsh|New-NetFirewallRule)\b`,
+}
+
+// Default returns the built-in settings.
+func Default() Config {
+	return Config{
+		AgyExe:            "",
+		Model:             "gemini-4-neon",
+		Effort:            "medium",
+		Mode:              "accept-edits",
+		JobsDir:           "",
+		JobTimeoutMinutes: 90,
+		MaxDenies:         8,
+		Ask: Ask{
+			Via:            "claude",
+			Model:          "sonnet",
+			Effort:         "low",
+			TimeoutSeconds: 90,
+			ClaudeExe:      "claude",
+		},
+		Review: Review{Via: "claude", Model: "opus", Effort: "medium", TimeoutMinutes: 15},
+		Rules:  policy.Rules{Safe: append([]string(nil), DefaultSafe...), Deny: append([]string(nil), DefaultDeny...)},
+	}
+}
+
+// DefaultPath is %APPDATA%/gemini-runner/config.json.
+func DefaultPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "gemini-runner", "config.json")
+}
+
+// Load returns the defaults overlaid with the file at path (a missing file at
+// the default path is not an error).
+func Load(path string) (Config, error) {
+	c := Default()
+	explicit := path != ""
+	if path == "" {
+		path = DefaultPath()
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && !explicit {
+			return c, nil
+		}
+		return c, err
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+
+// resolveShim turns an npm .cmd shim into the exe it calls. Go runs a .cmd
+// through cmd.exe, which cuts arguments at newlines and mangles quotes
+// (measured 3 Dec: the judge prompt came back as non-JSON).
+func resolveShim(exe string) string {
+	p, err := exec.LookPath(exe)
+	if err != nil {
+		return exe
+	}
+	if !strings.EqualFold(filepath.Ext(p), ".cmd") {
+		return p
+	}
+	real := filepath.Join(filepath.Dir(p), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+	if _, err := os.Stat(real); err == nil {
+		return real
+	}
+	return p
+}
+
+// Finish fills derived values: extra rules, the agy path and the jobs folder.
+func (c *Config) Finish() {
+	c.Rules.Safe = append(c.Rules.Safe, c.ExtraSafe...)
+	c.Rules.Deny = append(c.Rules.Deny, c.ExtraDeny...)
+	if c.AgyExe == "" {
+		if local, err := os.UserCacheDir(); err == nil { // %LOCALAPPDATA%
+			p := filepath.Join(local, "agy", "bin", "agy.exe")
+			if _, err := os.Stat(p); err == nil {
+				c.AgyExe = p
+			}
+		}
+		if c.AgyExe == "" {
+			c.AgyExe = "agy"
+		}
+	}
+	c.Ask.ClaudeExe = resolveShim(c.Ask.ClaudeExe)
+	if c.JobsDir == "" {
+		if local, err := os.UserCacheDir(); err == nil {
+			c.JobsDir = filepath.Join(local, "gemini-runner", "jobs")
+		}
+	}
+}

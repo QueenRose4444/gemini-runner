@@ -1,0 +1,243 @@
+# Installing gemini-runner
+
+gemini-runner is one small program. It needs two other command-line tools to do its job:
+
+| Tool | What it is used for | Required? |
+|---|---|---|
+| **Antigravity CLI** (`agy`) | runs Gemini, the agent that does the work | yes |
+| **Claude Code** (`claude`) | the judge for unusual commands, and the end-of-job review | yes with the default settings (see [Without Claude](#without-claude)) |
+| **git** | the diff of what changed, and the git safety checks | strongly recommended; the project folder should be a git repository |
+
+## 1. Install the Antigravity CLI and sign in
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://antigravity.google/cli/install.ps1 | iex
+```
+
+**macOS / Linux:**
+
+```sh
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+```
+
+Then run `agy` once in any folder and follow the browser prompt to sign in with your Google
+account. Check it works:
+
+```sh
+agy --version
+```
+
+gemini-runner finds `agy` on your PATH. On Windows it also looks in `%LOCALAPPDATA%\agy\bin\agy.exe`,
+where the installer puts it. If yours is somewhere else, set `agyExe` in your
+[config file](usage.md#config-file).
+
+## 2. Install Claude Code and sign in
+
+Follow [Anthropic's install guide](https://docs.claude.com/en/docs/claude-code/setup). The short version:
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
+```
+
+**macOS / Linux:**
+
+```sh
+curl -fsSL https://claude.ai/install.sh | bash
+```
+
+(`npm install -g @anthropic-ai/claude-code` works too.) Run `claude` once to sign in, then check:
+
+```sh
+claude --version
+```
+
+Use a recent version: the runner relies on `claude -p` with `--json-schema`, `--effort` and
+`--tools`. Each judge question costs about \$0.01 and each review about \$0.05–0.10 on a typical
+small change (billed to your Claude account or plan).
+
+## 3. Install gemini-runner
+
+Pick one.
+
+### Windows: one-line installer (recommended)
+
+```powershell
+irm https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/install.ps1 | iex
+```
+
+No admin needed. It:
+1. Downloads the latest release, verifies its SHA-256 checksum, puts `gemini-runner.exe` in
+   `%LOCALAPPDATA%\Programs\gemini-runner`, and adds that folder to your user PATH.
+2. Writes a suggested `config.json` if you don't already have one (never overwrites your custom
+   settings).
+3. Installs the Claude Code skill (`~/.claude/skills/gemini-runner/SKILL.md`) if Claude Code is
+   present (set `$env:GEMINI_RUNNER_NO_SKILL = '1'` before running to skip).
+
+Open a new terminal afterwards so your PATH picks it up.
+
+### macOS / Linux: one-line installer
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/install.sh | sh
+```
+
+Installs to `~/.local/bin` (set `INSTALL_DIR=/some/dir` before `sh` to change that), verifies the
+SHA-256 checksum, writes a suggested `config.json` if missing, and installs the Claude Code skill if
+Claude Code is present (set `GEMINI_RUNNER_NO_SKILL=1` to skip).
+
+### Download by hand
+
+From the [latest release](https://github.com/QueenRose4444/gemini-runner/releases/latest), download
+the archive for your system:
+
+| System | File |
+|---|---|
+| Windows, most PCs | `gemini-runner-windows-amd64.zip` |
+| Windows on ARM | `gemini-runner-windows-arm64.zip` |
+| macOS, Apple silicon | `gemini-runner-darwin-arm64.tar.gz` |
+| macOS, Intel | `gemini-runner-darwin-amd64.tar.gz` |
+| Linux, x86-64 | `gemini-runner-linux-amd64.tar.gz` |
+| Linux, ARM64 | `gemini-runner-linux-arm64.tar.gz` |
+
+Unpack it and put `gemini-runner` (`gemini-runner.exe` on Windows) in a folder on your PATH.
+`SHA256SUMS.txt` in the release lists each file's checksum. Then run:
+
+```sh
+gemini-runner config init    # optional: write a suggested config.json to customize
+gemini-runner setup-claude   # optional: install the Claude Code skill
+```
+
+On macOS, a downloaded binary may be blocked the first time ("cannot be opened because the developer
+cannot be verified"). Clear the quarantine flag with `xattr -d com.apple.quarantine gemini-runner`,
+or use `go install` below, which builds it on your machine.
+
+### With Go
+
+If you have [Go](https://go.dev/dl/) 1.27 or newer:
+
+```sh
+go install github.com/QueenRose4444/gemini-runner@latest
+gemini-runner config init    # optional: write a suggested config.json to customize
+gemini-runner setup-claude   # optional: install the Claude Code skill
+```
+
+The program lands in `$(go env GOPATH)/bin` (on Windows usually `%USERPROFILE%\go\bin`); make sure
+that folder is on your PATH.
+
+### From source
+
+```sh
+git clone https://github.com/QueenRose4444/gemini-runner.git
+cd gemini-runner
+go test ./...
+go build -o bin/ .
+```
+
+## 4. Teach Claude Code how to use it
+
+If you used the one-line installer after installing Claude Code, the skill is already installed.
+Otherwise (or to install it for a single repository instead of user-wide):
+
+```sh
+gemini-runner setup-claude                     # installs ~/.claude/skills/gemini-runner/SKILL.md
+gemini-runner setup-claude --project ./my-app  # or for one repo only
+gemini-runner setup-claude --remove            # uninstall the skill
+```
+
+Claude Code discovers the skill automatically (and you can also call it directly with
+`/gemini-runner`). If you want Claude to reach for `gemini-runner` proactively without being asked
+each time, add one line to your `~/.claude/CLAUDE.md`:
+
+```markdown
+For well-defined coding tasks, delegate to Gemini via the `gemini-runner` skill and review before committing.
+```
+
+## 5. Customize your config (optional)
+
+gemini-runner ships with sensible defaults and a suggested `config.json` you can edit freely —
+updates and re-installs never overwrite your config:
+
+```sh
+gemini-runner config path   # prints where config.json lives on your OS
+gemini-runner config init   # creates a suggested config.json (if you don't have one yet)
+gemini-runner config show   # prints the active merged config
+```
+
+Edit that file to pick your preferred Gemini/Claude models, effort levels, timeouts, or add
+project-specific `extraSafe` / `extraDeny` rules. See [usage.md](usage.md#config-file) for every key.
+
+## 6. Check it works
+
+```sh
+gemini-runner version
+gemini-runner check --folder . "go test ./..."     # should print: allow: ...
+gemini-runner check --folder . "git push"          # should print: deny: ...
+```
+
+`check` only shows what the rules would do; it runs nothing and costs nothing.
+
+Then try a real job in a git project with a small, clear task:
+
+```sh
+cd path/to/your/project
+gemini-runner run --task "Add a unit test for the parseDate function and make sure all tests pass" --effort low
+```
+
+You should see `JOB …`, a few `ALLOW` lines, then `END finished`, `REPORT …` and `REVIEW … verdict …`.
+Open the `report.md` and `review.md` it names. See [usage.md](usage.md) for everything else.
+
+## Without Claude
+
+If you don't want to use Claude Code, the runner still works:
+
+```sh
+gemini-runner run --ask deny --review none --task "..."
+```
+
+- `--ask deny` refuses every command that is not on the safe list (Gemini is told, and carries on
+  without it).
+- `--ask file` writes each question to a file and waits for you to answer with
+  `gemini-runner answer` (see [usage.md](usage.md#answering-questions-yourself)).
+- `--review none` skips the review; `diff.patch` and `report.md` are still written.
+
+Put these in your [config file](usage.md#config-file) to make them the default.
+
+## Updating and uninstalling
+
+### Update
+
+```sh
+gemini-runner update --check   # check if a newer release is available
+gemini-runner update           # download, verify SHA-256, replace binary, and refresh Claude skill
+gemini-runner update --version v0.1.0   # install a specific release tag
+```
+
+`gemini-runner update` verifies the release's `SHA256SUMS.txt`, replaces the binary in place,
+refreshes `~/.claude/skills/gemini-runner/SKILL.md` if you have it installed (pass `--no-skill` to
+skip), and leaves your `config.json` untouched.
+
+(You can also re-run `install.ps1` / `install.sh`, or `go install github.com/QueenRose4444/gemini-runner@latest`.)
+
+### Uninstall
+
+1. Optional: remove the Claude Code skill with `gemini-runner setup-claude --remove`.
+2. Delete the program (`%LOCALAPPDATA%\Programs\gemini-runner` on Windows with the installer, or
+   `~/.local/bin/gemini-runner`), and remove its PATH entry if the installer added one.
+3. Job folders live in your user cache folder (`%LOCALAPPDATA%\gemini-runner` on Windows,
+   `~/.cache/gemini-runner` on Linux, `~/Library/Caches/gemini-runner` on macOS) and your config
+   file in your user config folder (`%APPDATA%\gemini-runner`, `~/.config/gemini-runner`,
+   `~/Library/Application Support/gemini-runner`); delete those too if you want.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `gemini-runner` is not recognised | open a new terminal; check the install folder is on your PATH |
+| `END failed (start agy: … not found …)` | install the Antigravity CLI, or set `agyExe` in your config file to the full path of `agy` |
+| `REVIEW failed: …` or judge errors in `report.md` | check `claude --version` works and that `claude` is signed in; update Claude Code; or set `ask.claudeExe` in your config file |
+| `END failed` right after `agy acp started` | run `agy` on its own in that folder to check it is signed in and working |
+| `REPORT … (0 files changed)` but Gemini edited files | the diff needs a git repository: run `git init` (and ideally commit) before the job |

@@ -1,0 +1,102 @@
+# gemini-runner
+
+Hand a coding job to **Gemini** (through the [Antigravity CLI](https://antigravity.google/), `agy`)
+and let it work unattended, with a safety net:
+
+- **Plain build and test commands run straight away**: `go test`, `cargo build`, `npm test`,
+  `pytest`, read-only `git`, and so on.
+- **Anything else goes to a judge** (a tool-less [Claude Code](https://docs.claude.com/en/docs/claude-code)
+  call: about 5 s and \$0.01 per question), which says allow, deny, or "do this instead".
+- **Dangerous commands are refused** (commits, pushes, uploads, deleting outside the project,
+  global installs, system settings…). Gemini is told why and what to do instead.
+- **You can talk to it mid-job**: `gemini-runner say "use tick boxes, not switches"`.
+- **At the end** it writes `diff.patch` and `report.md` (tokens, time, every decision) and runs a
+  read-only Claude review into `review.md`, ending in `VERDICT: ship` or `VERDICT: fix-first`.
+- **It never commits.** You (or the Claude chat that started it) read the review and commit.
+
+```text
+$ gemini-runner run --folder ./my-project --task "Fix the failing test in parser_test.go"
+JOB C:\Users\you\AppData\Local\gemini-runner\jobs\20261203-091500-fix-the-failing-test-in-parser-test-go
+    0.1s  agy acp started (pid 12345) in C:\code\my-project
+    2.4s  session … · gemini-4-neon medium · mode accept-edits · ask via claude
+    2.4s  prompt 1 (task) sent
+   14.0s  ALLOW   run_command: go test ./...  [policy: safe list]
+   21.3s  ASK q001 execute: go run ./cmd/gen (not on the safe list: go run ./cmd/gen)
+   26.1s  ALLOW   run_command: go run ./cmd/gen  [claude: …]
+   52.0s  END finished · 1 prompts · 74210 tokens (5120 in, 1830 out, 67260 cached) · 52s · allowed 3, denied 0, asked 1
+   52.6s  REPORT …\report.md (2 files changed)
+   52.6s  review started (claude opus, medium)
+   63.9s  REVIEW …\review.md · verdict ship · $0.0612 · 11s
+```
+
+## Install
+
+You need the **Antigravity CLI** (`agy`, signed in) and, for the judge and the review, the
+**Claude Code CLI** (`claude`, signed in). Then install gemini-runner:
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/install.ps1 | iex
+```
+
+**macOS / Linux:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/install.sh | sh
+```
+
+The installer verifies the checksum, puts `gemini-runner` on your PATH, writes a suggested
+`config.json` (if you don't already have one), and installs the **Claude Code skill**
+(`~/.claude/skills/gemini-runner/SKILL.md`) so Claude Code knows how to run and steer Gemini jobs.
+
+**Any OS with Go 1.27+**, or download an archive from
+[Releases](https://github.com/QueenRose4444/gemini-runner/releases/latest):
+
+```sh
+go install github.com/QueenRose4444/gemini-runner@latest
+gemini-runner setup-claude   # install the Claude Code skill
+gemini-runner config init    # write a suggested config.json to customize
+```
+
+Full step-by-step instructions (including installing `agy` and `claude`, updating, and
+troubleshooting): **[docs/install.md](docs/install.md)**.
+
+## Use
+
+```sh
+gemini-runner run --folder <project> --task-file task.md   # start a job, wait for it to end
+gemini-runner say "message for Gemini"                      # steer the running job
+gemini-runner status                                        # state, tokens, time
+gemini-runner stop                                          # end the job
+gemini-runner check --folder <project> "go run ."           # what would the policy do?
+gemini-runner config path                                   # locate your config.json to customize
+gemini-runner setup-claude                                  # install or refresh the Claude Code skill
+gemini-runner update                                        # update to the latest release
+```
+
+`task.md` is just plain-text or markdown instructions — the same kind of prompt you (or Claude)
+would normally give to a coding subagent.
+
+Everything else (flags, customizing your config, the job folder, using it from Claude Code):
+**[docs/usage.md](docs/usage.md)**. How it talks to `agy` and why the rules look the way they do:
+**[docs/how-it-works.md](docs/how-it-works.md)**.
+
+## Platform support
+
+Windows is where it is built and tested on real jobs. Linux and macOS binaries are built from the
+same code and the unit tests pass, but it has not been run on real jobs there yet: reports welcome.
+
+## Safety notes
+
+- Gemini can edit any file inside the project folder (that is the point). Use git, so the diff and
+  your own undo are one command away.
+- Build and test commands run the project's own code, which Gemini can edit. The review is told to
+  treat changed test, build and script files with suspicion, but read `review.md` and `diff.patch`
+  before you commit.
+- The rules are pattern-based. Only very plain command lines of known build and test tools are
+  allowed without asking; everything unusual goes to the judge, not straight through.
+
+## License
+
+[MIT](LICENSE)

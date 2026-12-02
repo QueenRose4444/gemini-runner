@@ -1,0 +1,21 @@
+{
+  "model": "gemini-4-neon",
+  "effort": "medium",
+  "mode": "accept-edits",
+  "jobTimeoutMinutes": 90,
+  "maxDenies": 8,
+  "ask": {
+    "via": "claude",
+    "model": "sonnet",
+    "effort": "low",
+    "timeoutSeconds": 90
+  },
+  "review": {
+    "via": "claude",
+    "model": "opus",
+    "effort": "medium",
+    "timeoutMinutes": 15
+  },
+  "extraSafe": [],
+  "extraDeny": []
+}

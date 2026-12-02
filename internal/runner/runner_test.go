@@ -1,0 +1,193 @@
+package runner_test
+
+// The test binary doubles as a fake `agy acp`: run with FAKE_AGENT=1 it speaks
+// ACP on stdin/stdout using the frame shapes measured from agy 1.5.22
+// (docs/how-it-works.md).
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/QueenRose4444/gemini-runner/internal/ask"
+	"github.com/QueenRose4444/gemini-runner/internal/config"
+	"github.com/QueenRose4444/gemini-runner/internal/job"
+	"github.com/QueenRose4444/gemini-runner/internal/runner"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv("FAKE_AGENT") == "1" {
+		fakeAgent()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+type frame struct {
+	ID     json.RawMessage `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+}
+
+// fakeAgent: prompt 1 runs "go test ./..." (expects allow) and "git push"
+// (expects deny, then ends the turn as agy does). Prompt 2 must be the
+// runner's follow-up naming the refusal; it replies "all done".
+func fakeAgent() {
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(make([]byte, 1<<20), 1<<24)
+	out := bufio.NewWriter(os.Stdout)
+	send := func(v any) {
+		b, _ := json.Marshal(v)
+		out.Write(append(b, '\n'))
+		out.Flush()
+	}
+	next := func() frame {
+		if !in.Scan() {
+			os.Exit(0)
+		}
+		var f frame
+		json.Unmarshal(in.Bytes(), &f)
+		return f
+	}
+	update := func(u map[string]any) {
+		send(map[string]any{"jsonrpc": "2.0", "method": "session/update",
+			"params": map[string]any{"sessionId": "S1", "update": u}})
+	}
+	permID := 0
+	askPerm := func(cmd string) string {
+		permID++
+		id := fmt.Sprint(permID)
+		tc := map[string]any{"sessionUpdate": "tool_call", "toolCallId": "c" + id, "name": "run_command",
+			"kind": "execute", "title": cmd, "status": "pending",
+			"rawInput": map[string]any{"CommandLine": cmd, "toolSummary": "x"}}
+		update(tc)
+		send(map[string]any{"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+			"params": map[string]any{"sessionId": "S1", "toolCall": tc, "options": []map[string]string{
+				{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+				{"optionId": "deny", "name": "Deny", "kind": "reject_once"}}}})
+		for {
+			f := next()
+			if string(f.ID) == `"`+id+`"` && f.Method == "" {
+				var r struct {
+					Outcome struct{ OptionID string } `json:"outcome"`
+				}
+				json.Unmarshal(f.Result, &r)
+				return r.Outcome.OptionID
+			}
+		}
+	}
+	reply := func(id json.RawMessage, result any) {
+		send(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+	}
+	usage := map[string]int{"inputTokens": 100, "outputTokens": 10, "totalTokens": 110}
+	prompts := 0
+	for {
+		f := next()
+		switch f.Method {
+		case "initialize":
+			reply(f.ID, map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "fake", "version": "0"}})
+		case "session/new":
+			reply(f.ID, map[string]any{"sessionId": "S1"})
+		case "session/set_config_option", "session/set_mode":
+			reply(f.ID, map[string]any{})
+		case "session/prompt":
+			prompts++
+			var p struct {
+				Prompt []struct{ Text string } `json:"prompt"`
+			}
+			json.Unmarshal(f.Params, &p)
+			if prompts == 1 {
+				if askPerm("go test ./...") == "allow" {
+					// a completed update whose content is an array (as agy sends)
+					update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "c1", "name": "run_command",
+						"title": "go test ./...", "status": "completed", "content": []any{map[string]any{"type": "content"}},
+						"rawOutput": map[string]any{"output": "ok", "exit_code": 0}})
+				}
+				askPerm("git push")
+				reply(f.ID, map[string]any{"stopReason": "end_turn", "usage": usage})
+				continue
+			}
+			text := "unexpected prompt"
+			if strings.Contains(p.Prompt[0].Text, "git push") && strings.Contains(p.Prompt[0].Text, "refused") {
+				text = "all done"
+			}
+			update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": text}})
+			reply(f.ID, map[string]any{"stopReason": "end_turn", "usage": usage})
+		}
+	}
+}
+
+// When the guard reports changed git files, every request is denied and the
+// job ends as needs-help instead of sending follow-ups.
+func TestGuardStopsJob(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_AGENT", "1")
+	c := config.Default()
+	c.AgyExe = exe
+	c.JobsDir = t.TempDir()
+	c.Finish()
+	var out bytes.Buffer
+	j, err := job.Create(c.JobsDir, "guard", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	st, err := runner.Run(context.Background(), runner.Options{Cfg: c, Folder: t.TempDir(), Task: "t", Job: j,
+		Asker: ask.Deny{}, Guard: func() []string { return []string{"config"} }})
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out.String())
+	}
+	if st.State != "needs-help" || st.Permissions.Allowed != 0 || st.Permissions.Denied != 2 || st.Prompts != 1 {
+		t.Fatalf("status %+v\n%s", st, out.String())
+	}
+}
+
+func TestRunWithFakeAgent(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_AGENT", "1")
+	work := t.TempDir()
+	c := config.Default()
+	c.AgyExe = exe
+	c.JobsDir = t.TempDir()
+	c.Finish()
+	var out bytes.Buffer
+	j, err := job.Create(c.JobsDir, "fake", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	st, err := runner.Run(context.Background(), runner.Options{Cfg: c, Folder: work, Task: "test task", Job: j, Asker: ask.Deny{}})
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out.String())
+	}
+	if st.State != "finished" || st.Permissions.Allowed != 1 || st.Permissions.Denied != 1 || st.Prompts != 2 {
+		t.Fatalf("status %+v\n%s", st, out.String())
+	}
+	if st.Usage.Total != 220 {
+		t.Errorf("usage total %d, want 220", st.Usage.Total)
+	}
+	final, _ := os.ReadFile(filepath.Join(j.Dir, "final.md"))
+	if strings.TrimSpace(string(final)) != "all done" {
+		t.Errorf("final.md = %q", final)
+	}
+	ev, _ := os.ReadFile(filepath.Join(j.Dir, "events.jsonl"))
+	if !bytes.Contains(ev, []byte(`"kind":"tool-completed"`)) {
+		t.Errorf("no tool-completed event:\n%s", ev)
+	}
+	if !strings.Contains(out.String(), "DENY") || !strings.Contains(out.String(), "END finished") {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
