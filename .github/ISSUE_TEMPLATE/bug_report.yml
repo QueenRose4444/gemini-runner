@@ -1,0 +1,55 @@
+name: Bug report
+description: Something isn't working as expected
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A short description of the problem and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and output
+      description: The `gemini-runner` command you ran and the output (or relevant lines from `report.md` / `events.jsonl`). Remember to remove any private paths or secrets.
+      render: text
+    validations:
+      required: false
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows (amd64)
+        - Windows (arm64)
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / amd64)
+        - Linux (amd64)
+        - Linux (arm64)
+    validations:
+      required: true
+
+  - type: textarea
+    id: versions
+    attributes:
+      label: Tool versions
+      description: Output of `gemini-runner version`, `agy --version`, and `claude --version` (if using Claude).
+      placeholder: |
+        gemini-runner v0.1.0
+        agy ...
+        claude ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Custom config (optional)
+      description: Anything customized in your `config.json` (or `--ask` / `--review` / `--safe` flags).
+      render: json
+    validations:
+      required: false

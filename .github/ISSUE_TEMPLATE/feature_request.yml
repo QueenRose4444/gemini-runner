@@ -1,0 +1,27 @@
+name: Feature request / suggestion
+description: Suggest a new feature, command, workflow improvement, or rule change
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to see?
+      description: Describe the feature, workflow, or improvement you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help?
+      description: What problem does it solve, or what workflow does it make easier?
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Extra context or examples (optional)
+      description: Example CLI flags, config keys, links, or similar tools for reference.
+    validations:
+      required: false
