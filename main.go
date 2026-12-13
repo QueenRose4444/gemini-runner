@@ -5,6 +5,9 @@
 //	gemini-runner run          --task-file task.md [--folder DIR] [--model M] [--effort E] ...
 //	gemini-runner say          [--job ID|DIR|latest] [--] "message for Gemini"
 //	gemini-runner stop         [--job ...]
+//	gemini-runner task         [--job ...] [--task-file F] [--] "next task"   (jobs run with --keep-open)
+//	gemini-runner review       [--job ...] [--by gemini|claude] [--] ["focus"]
+//	gemini-runner done         [--job ...]
 //	gemini-runner jobs         [--all]
 //	gemini-runner answer       [--job ...] --id q001 --decision allow|deny|instead [--reason R] [--instead TEXT]
 //	gemini-runner status       [--job ...] [--json]
@@ -70,6 +73,12 @@ func dispatch(args []string) int {
 		err = cmdSay(rest)
 	case "stop":
 		err = cmdStop(rest)
+	case "task":
+		err = cmdTask(rest)
+	case "review":
+		err = cmdReview(rest)
+	case "done":
+		err = cmdDone(rest)
 	case "jobs":
 		err = cmdJobs(rest)
 	case "answer":
@@ -135,7 +144,9 @@ func cmdRun(args []string) (int, error) {
 	askGemini := fs.String("ask-gemini-model", "", "Gemini judge model (default gemini-4-hydrogen)")
 	askTimeout := fs.Int("ask-timeout", 0, "seconds to wait for an answer before denying (default 90 for --ask claude, 1800 for --ask file)")
 	jobsDir := fs.String("jobs-dir", "", "where job folders go")
-	timeoutMin := fs.Int("timeout", 0, "job time limit in minutes")
+	timeoutMin := fs.Int("timeout", 0, "job time limit in minutes (with --keep-open: each task's)")
+	keepOpen := fs.Bool("keep-open", false, "after the task, wait for more (gemini-runner task, review, done)")
+	idleMin := fs.Int("idle-minutes", 0, "with --keep-open: end the job after this long idle (default 30)")
 	reviewVia := fs.String("review", "", "after the job: claude (read-only review to review.md), chat, none")
 	reviewModel := fs.String("review-model", "", "Claude model for --review claude (default opus)")
 	surface := fs.String("surface", "", "after build/test config changes, ask the judge before safe commands: config (default), tests, off")
@@ -178,6 +189,12 @@ func cmdRun(args []string) (int, error) {
 	}
 	if *timeoutMin > 0 {
 		c.JobTimeoutMinutes = *timeoutMin
+	}
+	if *keepOpen {
+		c.KeepOpen = true
+	}
+	if *idleMin > 0 {
+		c.IdleMinutes = *idleMin
 	}
 	c.ExtraSafe = append(c.ExtraSafe, safe...)
 	c.ExtraDeny = append(c.ExtraDeny, deny...)
@@ -234,6 +251,7 @@ func cmdRun(args []string) (int, error) {
 	j.Redact = mcpSession.Redact
 	defer j.Close()
 	j.Status.Folder, j.Status.Model, j.Status.Effort, j.Status.Mode, j.Status.Ask = dir, c.Model, c.Effort, c.Mode, c.Ask.Via
+	j.Status.KeepOpen = c.KeepOpen
 	_ = ask.WriteJSON(filepath.Join(j.Dir, "job.json"), map[string]any{
 		"task": text, "folder": dir, "addDirs": addDirs, "config": c, "created": time.Now(),
 	})
@@ -258,9 +276,12 @@ func cmdRun(args []string) (int, error) {
 			j.Say("WARNING agy hooks in the project run their commands without asking the runner: %s", strings.Join(h, ", "))
 		}
 	}
+	turns := newTurns(c, j, dir, text, base)
 	st, runErr := runner.Run(ctx, runner.Options{Cfg: c, Folder: dir, AddDirs: addDirs, Task: text, Instructions: instr, MCP: mcpSession, Job: j, Asker: asker,
-		Guard: w.tampered, RepoCheck: w.repoCheck, Surface: w.surface, Version: versionString()})
-	finish(c, j, dir, text, base, &st, runErr)
+		Guard: w.tampered, RepoCheck: w.repoCheck, Surface: w.surface, Version: versionString(),
+		KeepOpen: c.KeepOpen, IdleTimeout: time.Duration(c.IdleMinutes) * time.Minute,
+		OnIdle: turns.idle, Diff: turns.diff, ClaudeReview: turns.claudeReview})
+	finish(c, j, dir, turns.allTasks(), base, &st, runErr)
 	if runErr != nil {
 		return 1, runErr
 	}
@@ -382,6 +403,16 @@ func finish(c config.Config, j *job.Job, dir, task string, base review.Baseline,
 		}
 		return
 	}
+	if !claudeReview(c, j, dir, task, "review.md") {
+		return
+	}
+	*st = j.Snapshot()
+	writeReport()
+}
+
+// claudeReview runs the Claude review of the job's diff.patch and writes
+// it to name in the job folder. It reports whether it worked.
+func claudeReview(c config.Config, j *job.Job, dir, task, name string) bool {
 	j.Say("review started (claude %s, %s)", c.Review.Model, c.Review.Effort)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(c.Review.TimeoutMinutes)*time.Minute)
 	defer cancel()
@@ -389,16 +420,15 @@ func finish(c config.Config, j *job.Job, dir, task string, base review.Baseline,
 	if err != nil {
 		j.Say("REVIEW failed: %v", err)
 		j.Event("review", map[string]any{"error": err.Error()})
-		return
+		return false
 	}
-	_ = j.WriteFile("review.md", r.Text)
+	_ = j.WriteFile(name, r.Text)
 	j.Update(func(s *job.Status) {
 		s.Review = &job.ReviewInfo{Verdict: r.Verdict, Cost: fmt.Sprintf("$%.4f", r.Cost), Seconds: r.Seconds, Model: c.Review.Model}
 	})
-	*st = j.Snapshot()
-	writeReport()
-	j.Event("review", map[string]any{"verdict": r.Verdict, "cost": r.Cost, "seconds": r.Seconds})
-	j.Say("REVIEW %s · verdict %s · $%.4f · %.0fs", filepath.Join(j.Dir, "review.md"), orDash(r.Verdict), r.Cost, r.Seconds)
+	j.Event("review", map[string]any{"verdict": r.Verdict, "cost": r.Cost, "seconds": r.Seconds, "file": name})
+	j.Say("REVIEW %s · verdict %s · $%.4f · %.0fs", filepath.Join(j.Dir, name), orDash(r.Verdict), r.Cost, r.Seconds)
+	return true
 }
 
 func orDash(s string) string {
@@ -480,6 +510,82 @@ func cmdStop(args []string) error {
 		return err
 	}
 	fmt.Println("stop requested", p)
+	return nil
+}
+
+// cmdTask queues the next task for a --keep-open job: it starts when the
+// current turn ends, in the same session.
+func cmdTask(args []string) error {
+	fs := flag.NewFlagSet("task", flag.ExitOnError)
+	ref, cfgPath := jobFlag(fs)
+	file := fs.String("task-file", "", "read the task from this file")
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "usage: gemini-runner task [--job ID] [--task-file FILE] [--] \"next task\"\n\n"+
+			"Gives a job started with --keep-open its next task, in the same session (Gemini\nkeeps its context). It starts when the current turn ends.\n\n")
+		fs.PrintDefaults()
+	}
+	text := strings.Join(parseInterspersed(fs, args), " ")
+	if *file != "" {
+		b, err := os.ReadFile(*file)
+		if err != nil {
+			return err
+		}
+		text = string(b)
+	}
+	if strings.TrimSpace(text) == "" {
+		return usageErr(`usage: gemini-runner task [--job ID] [--task-file FILE] [--] "next task"`)
+	}
+	dir, err := resolveRunningJob(*ref, *cfgPath, "task")
+	if err != nil {
+		return err
+	}
+	return queue(dir, time.Now().Format("20060102-150405.000")+".task", text)
+}
+
+// cmdReview asks for a review of the job so far: a read-only Gemini turn in
+// the same session, or the Claude review.
+func cmdReview(args []string) error {
+	fs := flag.NewFlagSet("review", flag.ExitOnError)
+	ref, cfgPath := jobFlag(fs)
+	by := fs.String("by", "gemini", "gemini (a read-only turn in the job's session) or claude (the Claude review)")
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "usage: gemini-runner review [--job ID] [--by gemini|claude] [--] [\"what to focus on\"]\n\n"+
+			"Reviews the work of a --keep-open job so far, when its current turn ends.\n\n")
+		fs.PrintDefaults()
+	}
+	focus := strings.Join(parseInterspersed(fs, args), " ")
+	ext := map[string]string{"gemini": ".review", "claude": ".claude-review"}[*by]
+	if ext == "" {
+		return usageErr("--by must be gemini or claude, not %q", *by)
+	}
+	dir, err := resolveRunningJob(*ref, *cfgPath, "review")
+	if err != nil {
+		return err
+	}
+	return queue(dir, time.Now().Format("20060102-150405.000")+ext, focus)
+}
+
+// cmdDone ends a --keep-open job when its current turn ends.
+func cmdDone(args []string) error {
+	fs := flag.NewFlagSet("done", flag.ExitOnError)
+	ref, cfgPath := jobFlag(fs)
+	fs.Parse(args)
+	dir, err := resolveRunningJob(*ref, *cfgPath, "done")
+	if err != nil {
+		return err
+	}
+	return queue(dir, "DONE", "done")
+}
+
+func queue(dir, name, text string) error {
+	if st, err := job.ReadStatus(dir); err == nil && !st.KeepOpen {
+		fmt.Fprintln(os.Stderr, "note: this job was not started with --keep-open: a task is sent as a message, and reviews are ignored")
+	}
+	p, err := job.PutInbox(dir, name, text)
+	if err != nil {
+		return err
+	}
+	fmt.Println("queued", p)
 	return nil
 }
 

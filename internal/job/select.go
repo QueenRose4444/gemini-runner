@@ -35,7 +35,7 @@ func ReadStatus(dir string) (Status, error) {
 }
 
 // Active reports whether a state is one a live runner is in.
-func Active(state string) bool { return state == "starting" || state == "running" }
+func Active(state string) bool { return state == "starting" || state == "running" || state == "idle" }
 
 // Load reads a job folder. The runner PID is checked by PID only, never by
 // process name.

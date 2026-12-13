@@ -4,6 +4,14 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## [Unreleased]
 
+### Added
+
+- `--keep-open` (setting `keepOpen`): after the task the job goes `idle` and keeps Gemini's session.
+  New commands `task` (the next task), `review` (a read-only Gemini review turn of the job so far,
+  or `--by claude` for the Claude review) and `done`. Each turn's diff and reply go in
+  `turns/NN-task/` or `turns/NN-review/`; the job timeout applies per turn and an idle job ends
+  after `idleMinutes` (30).
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

@@ -55,7 +55,8 @@ type Counts struct {
 // Status is status.json.
 type Status struct {
 	ID          string      `json:"id"`
-	State       string      `json:"state"` // starting, running, finished, cancelled, stopped, timeout, needs-help, failed
+	State       string      `json:"state"` // starting, running, idle, finished, cancelled, stopped, timeout, needs-help, failed
+	KeepOpen    bool        `json:"keepOpen,omitempty"`
 	Detail      string      `json:"detail,omitempty"`
 	Folder      string      `json:"folder"`
 	Model       string      `json:"model"`
@@ -252,6 +253,10 @@ type InboxItem struct {
 	Name string
 	Text string
 	Stop bool
+	// Kind comes from the file name: "message" (any other name), "task"
+	// (.task), "review" (.review: a Gemini review turn), "claude-review"
+	// (.claude-review) or "done" (a file named DONE).
+	Kind string
 	// Left: on a STOP item, how many messages were left unsent in inbox/.
 	Left int
 }
@@ -287,11 +292,25 @@ func TakeInbox(dir string) []InboxItem {
 		if err != nil {
 			continue
 		}
-		it := InboxItem{Path: p, Name: n, Text: strings.TrimSpace(string(b)), Stop: n == "STOP"}
+		it := InboxItem{Path: p, Name: n, Text: strings.TrimSpace(string(b)), Kind: inboxKind(n)}
 		_ = os.Rename(p, filepath.Join(inbox, "sent", time.Now().Format("150405.000")+"-"+n))
 		out = append(out, it)
 	}
 	return out
+}
+
+func inboxKind(name string) string {
+	switch {
+	case name == "DONE":
+		return "done"
+	case strings.HasSuffix(name, ".claude-review"):
+		return "claude-review"
+	case strings.HasSuffix(name, ".review"):
+		return "review"
+	case strings.HasSuffix(name, ".task"):
+		return "task"
+	}
+	return "message"
 }
 
 // PutInbox writes a message for a running job.

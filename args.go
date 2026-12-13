@@ -81,6 +81,9 @@ Commands:
   run           start a job and wait for it to end (prints one line per event)
   say           send Gemini a message mid-job
   stop          end a running job
+  task          give a --keep-open job its next task (same session)
+  review        review a --keep-open job so far (--by gemini or claude)
+  done          end a --keep-open job
   jobs          list jobs, newest first (running ones marked *)
   answer        answer a question in --ask file mode
   status        summary of a job (--json for the raw status.json)
@@ -100,7 +103,8 @@ Exit codes:
                       4 stopped, cancelled or failed  1 runner error  2 usage error
   check               0 allow  10 ask  11 deny  2 empty command or bad folder
   update --check      0 up to date  10 update available
-  say, stop           0 queued  2 no running job, or several (name one with --job)
+  say, stop, task,    0 queued  2 no running job, or several (name one with --job)
+  review, done
   any command         2 usage error (bad flag or value, unknown command)  1 other error
 
 Run "gemini-runner <command> -h" for its flags.

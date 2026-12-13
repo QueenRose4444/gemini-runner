@@ -81,8 +81,8 @@ gemini-runner status --job <id> --json              # the raw status.json
 gemini-runner stop                                  # cancel the turn and end the job
 ```
 
-`say` and `stop` only act on a job that is **running** (its status says `starting` or `running`
-and the runner process is alive). With no `--job`:
+`say` and `stop` only act on a job that is **running** (its status says `starting`, `running` or
+`idle` and the runner process is alive). With no `--job`:
 
 - one running job: it is used;
 - no running job: the command says so, names the newest job and its state, and exits 2, so a
@@ -100,6 +100,35 @@ counts (allowed, denied, asked, judge cost), the review verdict and the report p
 prints the job folder and the raw `status.json` instead.
 
 Ctrl+C in the terminal running the job also stops it.
+
+## More than one task (`--keep-open`)
+
+With `--keep-open` (setting `keepOpen`) the job does not end when the task does: it goes `idle`
+and waits, with Gemini's session and context kept, for another task, a review or `done`.
+
+```sh
+gemini-runner run --keep-open --task "Add Sub to add.go" --folder .
+gemini-runner task --job <id> "Add a test for Sub and run go test ./..."   # the next task, same session
+gemini-runner review --job <id> "are the edge cases tested?"              # a read-only Gemini review turn
+gemini-runner review --job <id> --by claude                               # the Claude review of the job so far
+gemini-runner done --job <id>                                             # end: final diff, report, review
+```
+
+- Each task or review is a **turn**. As it ends, `turns/NN-task/` (or `NN-review/`) gets that
+  turn's `diff.patch`, what was asked (`asked.md`) and Gemini's last reply (`final.md`), and the
+  job's `diff.patch` and `report.md` are brought up to date. The output shows `TURN …` then
+  `IDLE …`.
+- A `task`, `review` or `done` sent while a turn runs waits for it to end. `say` still steers the
+  running turn; sent while the job is idle, it starts a new task.
+- A **Gemini review turn** gets the job's diff so far (up to 60 KB) and must not change anything:
+  edits, MCP calls and every command except plain read-only git (`status`, `diff`, `log`, `show`,
+  `blame`, `ls-files`, `grep`) are refused. If files change anyway, a `WARNING` line says so.
+- `--by claude` runs the Claude review (the `review.*` settings) while the job is idle, into
+  `review-01.md`, `review-02.md` and so on.
+- The job timeout (`--timeout`) applies to each turn. An idle job ends after `--idle-minutes`
+  (setting `idleMinutes`, default 30).
+- The end of the job is as usual: the final `diff.patch` and `report.md` cover every task, and the
+  `review.via` review runs on the whole job.
 
 ## The rules
 
@@ -178,7 +207,8 @@ gemini-runner check --folder path/to/project --ask "go run ."   # also ask the j
 | `--review` | `claude` | `chat` (no review; prints a reminder to review `diff.patch` yourself when files changed) or `none` |
 | `--review-model` | `opus` | |
 | `--surface` | `config` | after Gemini changes build or tool config, ask the judge (with the diff) before safe commands; `tests` also counts test files; `off` |
-| `--timeout` | `90` min | then the turn is cancelled and the state is `timeout` |
+| `--timeout` | `90` min | then the turn is cancelled and the state is `timeout` (with `--keep-open`: per turn) |
+| `--keep-open`, `--idle-minutes` | off, `30` | wait for more tasks after the first; see [More than one task](#more-than-one-task---keep-open) |
 | `--mode` | `default` | `default`: every file write is checked by the runner. `accept-edits`: workspace writes are **not** checked (a warning prints). `plan` is accepted too. `auto` is refused. |
 | `--jobs-dir DIR` | user cache folder | where job folders go |
 | `--config FILE` | your user config folder (see [Config file](#config-file)) | |
@@ -246,6 +276,7 @@ up to date automatically unless you override `rules`). See
 | `agyExe` | `agy` on PATH (on Windows, `%LOCALAPPDATA%\agy\bin\agy.exe` first) |
 | `jobsDir` | `<user cache folder>/gemini-runner/jobs` |
 | `jobTimeoutMinutes`, `maxDenies`, `maxRedirects` | `90`, `8`, `20` |
+| `keepOpen`, `idleMinutes` | `false`, `30` |
 | `surfaceCheck` | `config` (also `tests`, `off`) |
 | `ask.via`, `ask.model`, `ask.effort`, `ask.timeoutSeconds`, `ask.claudeExe` | `gemini-then-claude`, `sonnet`, `low`, `90` (`1800` when `ask.via` is `file` and you did not set it), `claude` |
 | `ask.gemini.model`, `ask.gemini.effort` | `gemini-4-hydrogen`, `low` (the Gemini judge) |

@@ -13,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/QueenRose4444/gemini-runner/internal/ask"
 	"github.com/QueenRose4444/gemini-runner/internal/config"
@@ -112,6 +114,27 @@ func fakeAgent() {
 			json.Unmarshal(f.Params, &p)
 			if d := os.Getenv("FAKE_RECORD"); d != "" && prompts == 1 {
 				os.WriteFile(filepath.Join(d, "prompt1.txt"), []byte(p.Prompt[0].Text), 0o644)
+			}
+			if os.Getenv("FAKE_SIMPLE") == "1" {
+				// every prompt is answered; a review turn tries an edit and two commands
+				if strings.HasPrefix(p.Prompt[0].Text, "Review turn") {
+					askPerm("git diff")
+					askPerm("go test ./...")
+					permID++
+					id := fmt.Sprint(permID)
+					tc := map[string]any{"sessionUpdate": "tool_call", "toolCallId": "c" + id, "name": "write_file",
+						"kind": "edit", "title": "write", "status": "pending", "rawInput": map[string]any{"Path": "x.go"}}
+					send(map[string]any{"jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+						"params": map[string]any{"sessionId": "S1", "toolCall": tc, "options": []map[string]string{
+							{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+							{"optionId": "deny", "name": "Deny", "kind": "reject_once"}}}})
+					for f := next(); string(f.ID) != `"`+id+`"` || f.Method != ""; f = next() {
+					}
+				}
+				first, _, _ := strings.Cut(p.Prompt[0].Text, "\n")
+				update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": fmt.Sprintf("reply %d: %s", prompts, first)}})
+				reply(f.ID, map[string]any{"stopReason": "end_turn", "usage": usage})
+				continue
 			}
 			if prompts == 1 {
 				if askPerm("go test ./...") == "allow" {
@@ -301,5 +324,84 @@ func TestInstructionsPlacement(t *testing.T) {
 				t.Errorf("task prompt = %q", prompt)
 			}
 		}
+	}
+}
+
+// A --keep-open job: the first task ends and the job waits; a second task
+// and a read-only review turn follow in the same session; DONE ends it.
+func TestKeepOpen(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_AGENT", "1")
+	t.Setenv("FAKE_SIMPLE", "1")
+	c := config.Default()
+	c.AgyExe = exe
+	c.JobsDir = t.TempDir()
+	c.Finish()
+	var out bytes.Buffer
+	j, err := job.Create(c.JobsDir, "keep", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	var mu sync.Mutex
+	var turns []string
+	done := make(chan job.Status, 1)
+	go func() {
+		st, err := runner.Run(context.Background(), runner.Options{Cfg: c, Folder: t.TempDir(), Task: "first", Job: j,
+			Asker: ask.Deny{}, KeepOpen: true, IdleTimeout: time.Minute,
+			OnIdle: func(n int, kind, asked, final string) {
+				mu.Lock()
+				turns = append(turns, fmt.Sprintf("%d %s %s | %s", n, kind, asked, final))
+				mu.Unlock()
+			},
+			Diff: func() string { return "diff --git a/x b/x" }})
+		if err != nil {
+			t.Errorf("run: %v", err)
+		}
+		done <- st
+	}()
+	waitIdle := func(n int) {
+		t.Helper()
+		for i := 0; i < 200; i++ {
+			mu.Lock()
+			got := len(turns)
+			mu.Unlock()
+			if got >= n && j.Snapshot().State == "idle" {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("job not idle after turn %d: %+v\n%s", n, j.Snapshot(), out.String())
+	}
+	waitIdle(1)
+	job.PutInbox(j.Dir, "1.task", "second")
+	waitIdle(2)
+	job.PutInbox(j.Dir, "2.review", "error handling")
+	waitIdle(3)
+	job.PutInbox(j.Dir, "DONE", "done")
+	var st job.Status
+	select {
+	case st = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("DONE did not end the job\n%s", out.String())
+	}
+	// the review's refusals get a follow-up prompt (4), as in any turn
+	want := []string{"1 task first | reply 1: [gemini-runner]", "2 task second | reply 2: Next task:", "3 review error handling | reply 4: The action `go test ./...` was refused (review turn"}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(turns) != 3 {
+		t.Fatalf("turns %q\n%s", turns, out.String())
+	}
+	for i, w := range want {
+		if !strings.HasPrefix(turns[i], w) {
+			t.Errorf("turn %d = %q, want prefix %q", i+1, turns[i], w)
+		}
+	}
+	// the review turn: git diff allowed; go test and the edit refused
+	if st.State != "finished" || st.Permissions.Allowed != 1 || st.Permissions.Denied != 2 {
+		t.Fatalf("status %+v\n%s", st, out.String())
 	}
 }

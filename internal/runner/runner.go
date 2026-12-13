@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -34,9 +35,22 @@ type Options struct {
 	// Preamble in Gemini's system prompt.
 	Instructions string
 	// MCP is the session's MCP servers and tool rules (nil: none).
-	MCP   *mcp.Session
-	Job   *job.Job
-	Asker ask.Asker
+	MCP *mcp.Session
+	// KeepOpen: when a task ends with nothing queued, the job waits
+	// ("idle") for another task, a review or DONE in its inbox, up to
+	// IdleTimeout. The job timeout then applies to each task.
+	KeepOpen    bool
+	IdleTimeout time.Duration
+	// OnIdle is called as a task or review turn ends and the job goes idle:
+	// n is the turn number, kind "task" or "review", text what was asked
+	// (the task, or the review's focus) and final Gemini's last reply.
+	OnIdle func(n int, kind, text, final string)
+	// Diff returns the diff of the work so far, for a Gemini review turn.
+	Diff func() string
+	// ClaudeReview runs the Claude review while the job is idle.
+	ClaudeReview func()
+	Job          *job.Job
+	Asker        ask.Asker
 	// Guard lists repository files (git config, hooks) changed since the
 	// start; when it reports any, every request is denied and the job stops.
 	// It runs on every request and after every finished tool call.
@@ -102,6 +116,29 @@ type run struct {
 	halt      string          // a reason to end the job at the next turn end
 	qn        int
 	askCost   float64
+
+	// multi-task jobs (KeepOpen)
+	turn       int       // task or review turn number, from 1
+	turnSeq    int       // first prompt of the current turn
+	turnStart  time.Time // when the current turn started
+	idle       bool
+	idleSince  time.Time
+	reviewTurn bool   // the current turn is a read-only review
+	turnText   string // what the current turn asked
+	doneAfter  bool   // DONE arrived: end at the next turn end
+	pending    []job.InboxItem
+}
+
+// maxReviewDiff caps the diff put in a Gemini review prompt.
+const maxReviewDiff = 60000
+
+// readOnlyGit: the only commands a review turn may run.
+var readOnlyGit = regexp.MustCompile(`(?i)^\s*git(\.exe)?\s+(status|diff|log|show|blame|ls-files|grep)\b`)
+
+func (r *run) inReview() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reviewTurn
 }
 
 // Run runs the job to the end and returns its final state.
@@ -130,7 +167,7 @@ func Run(ctx context.Context, o Options) (job.Status, error) {
 	}
 	if err != nil {
 		r.j.Update(func(s *job.Status) {
-			if s.State == "running" || s.State == "starting" {
+			if job.Active(s.State) {
 				s.State = "failed"
 			}
 			if s.Detail == "" {
@@ -166,6 +203,11 @@ func detailSuffix(d string) string {
 func (r *run) main(ctx context.Context) error {
 	c := r.o.Cfg
 	jobCtx, cancel := context.WithTimeout(ctx, time.Duration(c.JobTimeoutMinutes)*time.Minute)
+	if r.o.KeepOpen {
+		// the job timeout applies to each task, checked on the inbox tick
+		cancel()
+		jobCtx, cancel = context.WithCancel(ctx)
+	}
 	defer cancel()
 	r.ctx = jobCtx
 
@@ -250,6 +292,9 @@ func (r *run) main(ctx context.Context) error {
 		"model": c.Model, "effort": c.Effort, "mode": c.Mode, "rulesInSystemPrompt": inSystem,
 		"instructions": len(r.o.Instructions)})
 
+	r.mu.Lock()
+	r.turn, r.turnSeq, r.turnStart, r.turnText = 1, 1, time.Now(), r.o.Task
+	r.mu.Unlock()
 	if inSystem {
 		r.sendPrompt("task", r.o.Task)
 	} else {
@@ -283,12 +328,12 @@ func (r *run) main(ctx context.Context) error {
 					r.stopTurn("stopped", "STOP file in inbox")
 					return nil
 				}
-				if it.Text == "" {
-					continue
+				if r.take(it) {
+					return nil
 				}
-				r.j.Say("message → Gemini: %s", oneLine(it.Text, 120))
-				r.j.Event("message", map[string]any{"file": it.Name, "text": it.Text})
-				r.sendPrompt("message", messagePrefix+it.Text)
+			}
+			if r.o.KeepOpen && r.overTime() {
+				return nil
 			}
 		case <-client.Done():
 			return fmt.Errorf("agy exited unexpectedly: %v", client.ExitErr())
@@ -330,25 +375,220 @@ func (r *run) afterTurn(stop string) (done bool, err error) {
 		r.j.Update(func(s *job.Status) { s.State = "needs-help"; s.Detail = tooMany })
 		return true, nil
 	}
-	// messages that arrived as the turn ended go with the follow-ups
+	// messages that arrived as the turn ended go with the follow-ups;
+	// tasks and reviews wait for the job to go idle
 	for _, it := range job.TakeInbox(r.j.Dir) {
 		if it.Stop {
 			r.j.Say("STOP requested%s", leftNote(it.Left))
 			r.j.Update(func(s *job.Status) { s.State = "stopped"; s.Detail = "STOP file in inbox" })
 			return true, nil
 		}
-		if it.Text != "" {
-			r.j.Say("message → Gemini: %s", oneLine(it.Text, 120))
-			r.j.Event("message", map[string]any{"file": it.Name, "text": it.Text})
-			fu = append(fu, messagePrefix+it.Text)
+		switch {
+		case it.Kind == "done":
+			r.markDone()
+		case it.Kind == "message" || (it.Kind == "task" && !r.o.KeepOpen):
+			if it.Text != "" {
+				r.j.Say("message → Gemini: %s", oneLine(it.Text, 120))
+				r.j.Event("message", map[string]any{"file": it.Name, "text": it.Text})
+				fu = append(fu, messagePrefix+it.Text)
+			}
+		default:
+			r.queue(it)
 		}
 	}
 	if len(fu) > 0 {
 		r.sendPrompt("follow-up", strings.Join(fu, "\n\n"))
 		return false, nil
 	}
-	r.j.Update(func(s *job.Status) { s.State = "finished" })
-	return true, nil
+	r.mu.Lock()
+	ending := r.doneAfter
+	r.mu.Unlock()
+	if !r.o.KeepOpen || ending {
+		r.j.Update(func(s *job.Status) { s.State = "finished" })
+		return true, nil
+	}
+	return r.goIdle(), nil
+}
+
+// take handles one inbox item during the job loop. end means the job is
+// over.
+func (r *run) take(it job.InboxItem) (end bool) {
+	r.mu.Lock()
+	idle := r.idle
+	r.mu.Unlock()
+	switch it.Kind {
+	case "done":
+		if idle {
+			r.j.Say("DONE: ending the job")
+			r.j.Update(func(s *job.Status) { s.State = "finished"; s.Detail = "" })
+			return true
+		}
+		r.markDone()
+	case "message", "task":
+		if it.Text == "" {
+			return false
+		}
+		if idle {
+			r.startTurn(it.Text, false)
+			return false
+		}
+		if it.Kind == "task" && r.o.KeepOpen {
+			r.queue(it)
+			return false
+		}
+		r.j.Say("message → Gemini: %s", oneLine(it.Text, 120))
+		r.j.Event("message", map[string]any{"file": it.Name, "text": it.Text})
+		r.sendPrompt("message", messagePrefix+it.Text)
+	case "review", "claude-review":
+		if !r.o.KeepOpen {
+			r.j.Say("%s request ignored: reviews during a job need --keep-open", it.Kind)
+			return false
+		}
+		if !idle {
+			r.queue(it)
+			return false
+		}
+		if it.Kind == "review" {
+			r.startTurn(it.Text, true)
+			return false
+		}
+		r.claudeReview()
+	}
+	return false
+}
+
+func (r *run) markDone() {
+	r.mu.Lock()
+	r.doneAfter = true
+	r.mu.Unlock()
+	r.j.Say("DONE requested: the job ends when this turn ends")
+}
+
+func (r *run) queue(it job.InboxItem) {
+	r.mu.Lock()
+	r.pending = append(r.pending, it)
+	n := len(r.pending)
+	r.mu.Unlock()
+	r.j.Say("%s queued (%d waiting): it starts when this turn ends", it.Kind, n)
+}
+
+// goIdle ends a turn of a KeepOpen job: the turn's files are written, then
+// queued requests start, or the job waits. end means the job is over.
+func (r *run) goIdle() (end bool) {
+	r.writeTexts()
+	r.mu.Lock()
+	n, kind, from, asked := r.turn, "task", r.turnSeq, r.turnText
+	if r.reviewTurn {
+		kind = "review"
+	}
+	r.mu.Unlock()
+	if r.o.OnIdle != nil {
+		r.o.OnIdle(n, kind, asked, r.lastText(from))
+	}
+	r.mu.Lock()
+	r.idle, r.idleSince, r.reviewTurn = true, time.Now(), false
+	r.mu.Unlock()
+	r.j.Update(func(s *job.Status) { s.State = "idle"; s.Detail = fmt.Sprintf("%s %d done", kind, n) })
+	r.j.Say("IDLE %s %d done: waiting for task, review or done (up to %s)", kind, n, r.o.IdleTimeout)
+	for {
+		r.mu.Lock()
+		if len(r.pending) == 0 || !r.idle {
+			r.mu.Unlock()
+			return false
+		}
+		it := r.pending[0]
+		r.pending = r.pending[1:]
+		r.mu.Unlock()
+		if r.take(it) {
+			return true
+		}
+	}
+}
+
+// startTurn sends a new task, or a read-only review of the work so far.
+func (r *run) startTurn(msg string, review bool) {
+	label, prompt := "task", "Next task:\n"+msg
+	if review {
+		diff := ""
+		if r.o.Diff != nil {
+			diff = r.o.Diff()
+		}
+		if strings.TrimSpace(diff) == "" {
+			r.j.Say("review skipped: nothing has changed yet")
+			return
+		}
+		if len(diff) > maxReviewDiff {
+			diff, _ = text.Cut(diff, maxReviewDiff)
+			diff += "\n[... diff cut ...]"
+		}
+		label = "review"
+		prompt = "Review turn: do not change any files (edits, and commands other than read-only git, are refused). " +
+			"Review the work done in this job so far, shown in the diff below, for bugs, missing tests, and anything that does not do what the tasks asked. " +
+			"Read files with your own tools when you need more context. List findings most severe first, each with file:line and why it matters; say plainly if you find nothing."
+		if strings.TrimSpace(msg) != "" {
+			prompt += "\n\nFocus: " + msg
+		}
+		prompt += "\n\n```diff\n" + diff + "\n```"
+	}
+	r.mu.Lock()
+	r.turn++
+	n := r.turn
+	r.turnSeq, r.turnStart = r.seq+1, time.Now()
+	r.idle, r.reviewTurn, r.turnText = false, review, msg
+	r.denies, r.redirects, r.tooMany = 0, 0, ""
+	r.mu.Unlock()
+	r.j.Update(func(s *job.Status) { s.State = "running"; s.Detail = fmt.Sprintf("%s %d", label, n) })
+	r.j.Event(label, map[string]any{"turn": n, "text": msg})
+	r.j.Say("%s %d → Gemini: %s", strings.ToUpper(label), n, oneLine(orDash(msg), 120))
+	r.sendPrompt(label, prompt)
+}
+
+func (r *run) claudeReview() {
+	if r.o.ClaudeReview == nil {
+		return
+	}
+	r.o.ClaudeReview()
+	r.mu.Lock()
+	r.idleSince = time.Now()
+	r.mu.Unlock()
+}
+
+// overTime ends a KeepOpen job that was idle too long, or a turn that ran
+// past the job timeout. It reports whether the job is over.
+func (r *run) overTime() bool {
+	r.mu.Lock()
+	idle, since, start := r.idle, r.idleSince, r.turnStart
+	r.mu.Unlock()
+	if idle && r.o.IdleTimeout > 0 && time.Since(since) > r.o.IdleTimeout {
+		r.j.Say("idle for %s: ending the job", r.o.IdleTimeout)
+		r.j.Update(func(s *job.Status) { s.State = "finished"; s.Detail = "idle timeout" })
+		return true
+	}
+	if limit := time.Duration(r.o.Cfg.JobTimeoutMinutes) * time.Minute; !idle && limit > 0 && time.Since(start) > limit {
+		r.stopTurn("timeout", fmt.Sprintf("turn ran past %d minutes", r.o.Cfg.JobTimeoutMinutes))
+		return true
+	}
+	return false
+}
+
+// lastText is the last non-empty reply from prompt seq from on.
+func (r *run) lastText(from int) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	last := ""
+	for i := from; i <= r.seq; i++ {
+		if b := r.texts[i]; b != nil && strings.TrimSpace(b.String()) != "" {
+			last = b.String()
+		}
+	}
+	return last
+}
+
+func orDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "-"
+	}
+	return s
 }
 
 func (r *run) sendPrompt(label, text string) {
@@ -360,7 +600,7 @@ func (r *run) sendPrompt(label, text string) {
 	r.mu.Unlock()
 	r.j.Update(func(s *job.Status) { s.Prompts++ })
 	r.j.Event("prompt", map[string]any{"seq": seq, "label": label, "text": text})
-	if label != "task" {
+	if label != "task" && label != "review" {
 		r.j.Say("prompt %d (%s) sent", seq, label)
 	}
 	go func() {
@@ -562,6 +802,19 @@ func (r *run) onRequest(method string, params json.RawMessage) (any, *acp.RPCErr
 		raw, _ := json.Marshal(tc.Raw)
 		action = tc.Title + " " + oneLine(string(raw), 400)
 		d = policy.Decision{Verdict: policy.Ask, Reason: "tool " + tc.Name + " (" + tc.Kind + ") needs a decision"}
+	}
+	// a review turn only reads: Gemini's file reading tools are not asked;
+	// everything else is refused except plain read-only git
+	if r.inReview() {
+		isCmd := tc.Name == "run_command" || (tc.Name == "" && tc.Kind == "execute")
+		switch {
+		case isCmd && d.Verdict == policy.Allow && readOnlyGit.MatchString(action) &&
+			!strings.ContainsAny(action, ";&|") && !strings.Contains(action, "--output"):
+		case isCmd:
+			d = policy.Decision{Verdict: policy.Deny, Reason: "review turn: only read-only git commands (status, diff, log, show) run"}
+		default:
+			d = policy.Decision{Verdict: policy.Deny, Reason: "review turn: files are not changed and tools are not used; read files with your own tools"}
+		}
 	}
 	start := time.Now()
 	if why := r.checkGuard(); why != "" {

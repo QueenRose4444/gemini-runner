@@ -14,6 +14,9 @@ Code (the bundled skill teaches Claude how), or by hand from a terminal.
 - **Dangerous commands are refused** (commits, pushes, uploads, deleting outside the project,
   global installs, system settings…). Gemini is told why and what to do instead.
 - **You can talk to it mid-job**: `gemini-runner say "use tick boxes, not switches"`.
+- **One session, several tasks**: with `--keep-open`, give the next task with `gemini-runner task`,
+  ask for a read-only Gemini review turn or the Claude review with `gemini-runner review`, and end
+  with `gemini-runner done`.
 - **At the end** it writes `diff.patch` and `report.md` (tokens, time, every decision) and runs a
   read-only Claude review into `review.md`, ending in `VERDICT: ship` or `VERDICT: fix-first`.
 - **It never commits.** You (or the Claude chat that started it) read the review and commit.

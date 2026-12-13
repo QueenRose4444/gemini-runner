@@ -95,7 +95,19 @@ gemini-runner status --job "<job-folder>"            # summary; --json for the r
 gemini-runner stop --job "<job-folder>"
 ```
 
-`say` and `stop` only work on a running job. With no `--job` they use the only running job; if none
+For several tasks in one Gemini session (it keeps its context), start the job with `--keep-open`.
+After `IDLE …` appears, give the next task, ask for a review, or end it:
+
+```sh
+gemini-runner task --job "<job-folder>" "next task"
+gemini-runner review --job "<job-folder>" "what to focus on"   # read-only Gemini review turn; --by claude for the Claude review
+gemini-runner done --job "<job-folder>"                         # final diff, report and review
+```
+
+Each turn's diff and reply are in `<job-folder>/turns/NN-task/` (or `NN-review/`). An idle job ends
+by itself after 30 minutes (`--idle-minutes`).
+
+`say` and `stop` only work on a running (or idle) job. With no `--job` they use the only running job; if none
 is running, or several are, they exit `2` (and list the running ones). `say` and `check` accept flags
 after the text; use `--` before text that contains a flag name.
 

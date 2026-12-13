@@ -71,7 +71,11 @@ type Config struct {
 	Mode              string `json:"mode"`
 	JobsDir           string `json:"jobsDir"`
 	JobTimeoutMinutes int    `json:"jobTimeoutMinutes"`
-	MaxDenies         int    `json:"maxDenies"`
+	// KeepOpen: a job waits for more tasks after the first ends (see
+	// `gemini-runner task`, `review`, `done`), up to IdleMinutes idle.
+	KeepOpen    bool `json:"keepOpen"`
+	IdleMinutes int  `json:"idleMinutes"`
+	MaxDenies   int  `json:"maxDenies"`
 	// MaxRedirects caps the judge's "do this instead" answers, which are
 	// not refusals and so do not count toward MaxDenies.
 	MaxRedirects int `json:"maxRedirects"`
@@ -228,6 +232,7 @@ func Default() Config {
 		Mode:              "default",
 		JobsDir:           "",
 		JobTimeoutMinutes: 90,
+		IdleMinutes:       30,
 		MaxDenies:         8,
 		MaxRedirects:      20,
 		SurfaceCheck:      "config",
