@@ -30,6 +30,9 @@ func TestPosixShell(t *testing.T) {
 		{"rm -rf ./tmp /ab", policy.Deny},
 		{"go>&1 test -exec=sh", policy.Deny},
 		{"go test ./... 2>&1", policy.Allow},
+		// nul is a file name here, not the null device
+		{"git diff > nul", policy.Ask},
+		{"go vet ./... >> nul", policy.Ask},
 		{"cd sub; go test ./...", policy.Allow},
 		{"rm -rf build", policy.Ask},
 	} {

@@ -41,14 +41,18 @@ type Options struct {
 	// IdleTimeout. The job timeout then applies to each task.
 	KeepOpen    bool
 	IdleTimeout time.Duration
-	// OnIdle is called as a task or review turn ends and the job goes idle:
+	// OnIdle is called as each task or review turn of a KeepOpen job ends
+	// (not one cut short by STOP or a timeout):
 	// n is the turn number, kind "task" or "review", text what was asked
 	// (the task, or the review's focus) and final Gemini's last reply.
 	OnIdle func(n int, kind, text, final string)
+	// OnTurn is called as turn n (2 and on) starts, before its prompt.
+	OnTurn func(n int, kind, text string)
 	// Diff returns the diff of the work so far, for a Gemini review turn.
 	Diff func() string
-	// ClaudeReview runs the Claude review while the job is idle.
-	ClaudeReview func()
+	// ClaudeReview runs the Claude review while the job is idle; ctx ends
+	// with the job.
+	ClaudeReview func(ctx context.Context)
 	Job          *job.Job
 	Asker        ask.Asker
 	// Guard lists repository files (git config, hooks) changed since the
@@ -125,15 +129,17 @@ type run struct {
 	idleSince  time.Time
 	reviewTurn bool   // the current turn is a read-only review
 	turnText   string // what the current turn asked
-	doneAfter  bool   // DONE arrived: end at the next turn end
+	doneAfter  bool   // DONE arrived: end once the turn and queued work end
 	pending    []job.InboxItem
+	switched   bool               // agy was put in default mode for a review turn
+	cancelJob  context.CancelFunc // ends the job's context (pending judge calls)
 }
 
 // maxReviewDiff caps the diff put in a Gemini review prompt.
 const maxReviewDiff = 60000
 
 // readOnlyGit: the only commands a review turn may run.
-var readOnlyGit = regexp.MustCompile(`(?i)^\s*git(\.exe)?\s+(status|diff|log|show|blame|ls-files|grep)\b`)
+var readOnlyGit = regexp.MustCompile(`(?i)^\s*git(\.exe)?\s+(status|diff|log|show|blame|ls-files)\b`)
 
 func (r *run) inReview() bool {
 	r.mu.Lock()
@@ -209,6 +215,7 @@ func (r *run) main(ctx context.Context) error {
 		jobCtx, cancel = context.WithCancel(ctx)
 	}
 	defer cancel()
+	r.cancelJob = cancel
 	r.ctx = jobCtx
 
 	args := []string{"acp"}
@@ -332,7 +339,7 @@ func (r *run) main(ctx context.Context) error {
 					return nil
 				}
 			}
-			if r.o.KeepOpen && r.overTime() {
+			if r.o.KeepOpen && (r.nextPending() || r.overTime()) {
 				return nil
 			}
 		case <-client.Done():
@@ -401,13 +408,37 @@ func (r *run) afterTurn(stop string) (done bool, err error) {
 		return false, nil
 	}
 	r.mu.Lock()
-	ending := r.doneAfter
+	ending := r.doneAfter && len(r.pending) == 0
 	r.mu.Unlock()
 	if !r.o.KeepOpen || ending {
-		r.j.Update(func(s *job.Status) { s.State = "finished" })
+		if r.o.KeepOpen {
+			r.turnFiles()
+		}
+		r.j.Update(func(s *job.Status) { s.State = "finished"; s.Detail = "" })
 		return true, nil
 	}
 	return r.goIdle(), nil
+}
+
+// turnFiles hands the turn that just ended to OnIdle and returns its kind
+// and number.
+func (r *run) turnFiles() (kind string, n int) {
+	r.writeTexts()
+	r.mu.Lock()
+	n, kind, from, asked := r.turn, "task", r.turnSeq, r.turnText
+	if r.reviewTurn {
+		kind = "review"
+	}
+	switched := r.switched
+	r.switched = false
+	r.mu.Unlock()
+	if switched {
+		_ = r.setMode(r.o.Cfg.Mode)
+	}
+	if r.o.OnIdle != nil {
+		r.o.OnIdle(n, kind, asked, r.lastText(from))
+	}
+	return kind, n
 }
 
 // take handles one inbox item during the job loop. end means the job is
@@ -461,7 +492,7 @@ func (r *run) markDone() {
 	r.mu.Lock()
 	r.doneAfter = true
 	r.mu.Unlock()
-	r.j.Say("DONE requested: the job ends when this turn ends")
+	r.j.Say("DONE requested: the job ends when this turn and any queued work end")
 }
 
 func (r *run) queue(it job.InboxItem) {
@@ -472,37 +503,62 @@ func (r *run) queue(it job.InboxItem) {
 	r.j.Say("%s queued (%d waiting): it starts when this turn ends", it.Kind, n)
 }
 
-// goIdle ends a turn of a KeepOpen job: the turn's files are written, then
-// queued requests start, or the job waits. end means the job is over.
+// goIdle ends a turn of a KeepOpen job: the turn's files are written and
+// the job waits. Queued requests start on the next inbox tick, after a
+// STOP has been looked for.
 func (r *run) goIdle() (end bool) {
-	r.writeTexts()
 	r.mu.Lock()
-	n, kind, from, asked := r.turn, "task", r.turnSeq, r.turnText
+	n, kind := r.turn, "task"
 	if r.reviewTurn {
 		kind = "review"
 	}
-	r.mu.Unlock()
-	if r.o.OnIdle != nil {
-		r.o.OnIdle(n, kind, asked, r.lastText(from))
-	}
-	r.mu.Lock()
-	r.idle, r.idleSince, r.reviewTurn = true, time.Now(), false
+	r.idle, r.idleSince = true, time.Now()
 	r.mu.Unlock()
 	r.j.Update(func(s *job.Status) { s.State = "idle"; s.Detail = fmt.Sprintf("%s %d done", kind, n) })
+	r.turnFiles()
+	r.mu.Lock()
+	r.reviewTurn = false
+	r.mu.Unlock()
 	r.j.Say("IDLE %s %d done: waiting for task, review or done (up to %s)", kind, n, r.o.IdleTimeout)
-	for {
-		r.mu.Lock()
-		if len(r.pending) == 0 || !r.idle {
-			r.mu.Unlock()
-			return false
-		}
-		it := r.pending[0]
-		r.pending = r.pending[1:]
+	return false
+}
+
+// nextPending starts one queued request while the job is idle, or ends the
+// job when DONE came and nothing is queued. It reports whether the job is
+// over.
+func (r *run) nextPending() bool {
+	r.mu.Lock()
+	if !r.idle {
 		r.mu.Unlock()
-		if r.take(it) {
-			return true
-		}
+		return false
 	}
+	if len(r.pending) == 0 {
+		ending := r.doneAfter
+		r.mu.Unlock()
+		if ending {
+			r.j.Say("DONE: ending the job")
+			r.j.Update(func(s *job.Status) { s.State = "finished"; s.Detail = "" })
+		}
+		return ending
+	}
+	it := r.pending[0]
+	r.pending = r.pending[1:]
+	r.mu.Unlock()
+	return r.take(it)
+}
+
+// setMode sets agy's mode for the session.
+func (r *run) setMode(mode string) error {
+	if mode == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+	defer cancel()
+	err := r.client.Call(ctx, "session/set_mode", map[string]any{"sessionId": r.sid, "modeId": mode}, nil)
+	if err != nil {
+		r.j.Say("could not set agy mode %s: %v", mode, err)
+	}
+	return err
 }
 
 // startTurn sends a new task, or a read-only review of the work so far.
@@ -529,6 +585,17 @@ func (r *run) startTurn(msg string, review bool) {
 			prompt += "\n\nFocus: " + msg
 		}
 		prompt += "\n\n```diff\n" + diff + "\n```"
+		// in accept-edits mode agy writes files without asking: a review
+		// turn runs in default mode, so every edit reaches the runner
+		if r.o.Cfg.Mode == "accept-edits" {
+			if err := r.setMode("default"); err != nil {
+				r.j.Say("review skipped: agy could not be switched to default mode for it")
+				return
+			}
+			r.mu.Lock()
+			r.switched = true
+			r.mu.Unlock()
+		}
 	}
 	r.mu.Lock()
 	r.turn++
@@ -537,6 +604,9 @@ func (r *run) startTurn(msg string, review bool) {
 	r.idle, r.reviewTurn, r.turnText = false, review, msg
 	r.denies, r.redirects, r.tooMany = 0, 0, ""
 	r.mu.Unlock()
+	if r.o.OnTurn != nil {
+		r.o.OnTurn(n, label, msg)
+	}
 	r.j.Update(func(s *job.Status) { s.State = "running"; s.Detail = fmt.Sprintf("%s %d", label, n) })
 	r.j.Event(label, map[string]any{"turn": n, "text": msg})
 	r.j.Say("%s %d → Gemini: %s", strings.ToUpper(label), n, oneLine(orDash(msg), 120))
@@ -547,7 +617,7 @@ func (r *run) claudeReview() {
 	if r.o.ClaudeReview == nil {
 		return
 	}
-	r.o.ClaudeReview()
+	r.o.ClaudeReview(r.ctx)
 	r.mu.Lock()
 	r.idleSince = time.Now()
 	r.mu.Unlock()
@@ -565,6 +635,7 @@ func (r *run) overTime() bool {
 		return true
 	}
 	if limit := time.Duration(r.o.Cfg.JobTimeoutMinutes) * time.Minute; !idle && limit > 0 && time.Since(start) > limit {
+		r.cancelJob() // a judge call still waiting ends first, as when a job's own timeout expires
 		r.stopTurn("timeout", fmt.Sprintf("turn ran past %d minutes", r.o.Cfg.JobTimeoutMinutes))
 		return true
 	}
@@ -625,8 +696,14 @@ func (r *run) sendPrompt(label, text string) {
 
 // stopTurn cancels the running turn and records the final state.
 func (r *run) stopTurn(state, detail string) {
-	_ = r.client.Notify("session/cancel", map[string]any{"sessionId": r.sid})
 	r.j.Update(func(s *job.Status) { s.State = state; s.Detail = detail })
+	r.mu.Lock()
+	idle := r.idle
+	r.mu.Unlock()
+	if idle {
+		return // no prompt is running
+	}
+	_ = r.client.Notify("session/cancel", map[string]any{"sessionId": r.sid})
 	// wait briefly for the cancelled prompt to come back, for its usage
 	t := time.NewTimer(15 * time.Second)
 	defer t.Stop()
@@ -957,7 +1034,13 @@ func (r *run) ask(kind, action, summary, why, diff string) (decision, reason, by
 	timeout := time.Duration(r.o.Cfg.Ask.TimeoutSeconds) * time.Second
 	ctx, cancel := context.WithTimeout(r.ctx, timeout)
 	defer cancel()
-	q := ask.Question{ID: id, Task: r.o.Task, Folder: r.o.Folder, Kind: kind, Action: action,
+	r.mu.Lock()
+	task := r.o.Task
+	if r.turn > 1 {
+		task = fmt.Sprintf("%s\n\n(turn %d of a job that keeps one session; the job's first task was: %s)", r.turnText, r.turn, text.Clip(r.o.Task, 600))
+	}
+	r.mu.Unlock()
+	q := ask.Question{ID: id, Task: task, Folder: r.o.Folder, Kind: kind, Action: action,
 		Summary: summary, Why: why, Recent: recent, Diff: diff, Deadline: time.Now().Add(timeout).Format(time.RFC3339)}
 	r.j.Say("ASK %s %s: %s (%s)", id, kind, oneLine(action, 110), why)
 	a, err := r.o.Asker.Ask(ctx, q)

@@ -257,7 +257,11 @@ func isAbs(path string) bool {
 }
 
 // harmless redirects: stream merges and output thrown away
-var harmlessRedirect = regexp.MustCompile(`(?i)[0-9*]?>&[0-9]|[0-9*]?>>?[ \t]*(\$null|nul)`)
+// (nul is the null device only on Windows; elsewhere it is a file name)
+var harmlessRedirect = regexp.MustCompile(map[bool]string{
+	true:  `(?i)[0-9*]?>&[0-9]|[0-9*]?>>?[ \t]*(\$null|nul)`,
+	false: `(?i)[0-9*]?>&[0-9]|[0-9*]?>>?[ \t]*(\$null)`,
+}[runtime.GOOS == "windows"])
 
 // stripRedirects replaces the harmless redirects with a space. A redirect
 // needs no space before it ("go>$null test" runs "go test"), so the deny

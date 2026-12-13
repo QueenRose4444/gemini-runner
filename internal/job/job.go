@@ -255,7 +255,7 @@ type InboxItem struct {
 	Stop bool
 	// Kind comes from the file name: "message" (any other name), "task"
 	// (.task), "review" (.review: a Gemini review turn), "claude-review"
-	// (.claude-review) or "done" (a file named DONE).
+	// (.claude-review) or "done" (.done, or a file named DONE).
 	Kind string
 	// Left: on a STOP item, how many messages were left unsent in inbox/.
 	Left int
@@ -301,7 +301,7 @@ func TakeInbox(dir string) []InboxItem {
 
 func inboxKind(name string) string {
 	switch {
-	case name == "DONE":
+	case name == "DONE" || strings.HasSuffix(name, ".done"):
 		return "done"
 	case strings.HasSuffix(name, ".claude-review"):
 		return "claude-review"

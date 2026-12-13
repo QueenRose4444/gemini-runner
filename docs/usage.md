@@ -118,11 +118,15 @@ gemini-runner done --job <id>                                             # end:
   turn's `diff.patch`, what was asked (`asked.md`) and Gemini's last reply (`final.md`), and the
   job's `diff.patch` and `report.md` are brought up to date. The output shows `TURN …` then
   `IDLE …`.
-- A `task`, `review` or `done` sent while a turn runs waits for it to end. `say` still steers the
-  running turn; sent while the job is idle, it starts a new task.
+- A `task`, `review` or `done` sent while a turn runs waits for it to end, and they are handled
+  in the order they were sent (`done` ends the job once the work queued before it has run). `say`
+  still steers the running turn; sent while the job is idle, it starts a new task.
+- Each turn's diff starts when the turn starts, so edits you make while the job is idle are not
+  counted as Gemini's. The judge is given the current task (and the job's first one).
 - A **Gemini review turn** gets the job's diff so far (up to 60 KB) and must not change anything:
   edits, MCP calls and every command except plain read-only git (`status`, `diff`, `log`, `show`,
-  `blame`, `ls-files`, `grep`) are refused. If files change anyway, a `WARNING` line says so.
+  `blame`, `ls-files`) are refused. A job in `accept-edits` mode is switched to `default` mode for
+  the review turn, so its edits reach the runner. If files change anyway, a `WARNING` line says so.
 - `--by claude` runs the Claude review (the `review.*` settings) while the job is idle, into
   `review-01.md`, `review-02.md` and so on.
 - The job timeout (`--timeout`) applies to each turn. An idle job ends after `--idle-minutes`

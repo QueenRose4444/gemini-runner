@@ -12,6 +12,11 @@ All notable changes are listed here. Versions follow [semantic versioning](https
   `turns/NN-task/` or `turns/NN-review/`; the job timeout applies per turn and an idle job ends
   after `idleMinutes` (30).
 
+### Fixed
+
+- `> nul` and `>> nul` count as harmless only on Windows; on Linux and macOS `nul` is a file name,
+  so such a command is now asked about instead of allowed.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added

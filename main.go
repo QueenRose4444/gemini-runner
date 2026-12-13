@@ -280,7 +280,7 @@ func cmdRun(args []string) (int, error) {
 	st, runErr := runner.Run(ctx, runner.Options{Cfg: c, Folder: dir, AddDirs: addDirs, Task: text, Instructions: instr, MCP: mcpSession, Job: j, Asker: asker,
 		Guard: w.tampered, RepoCheck: w.repoCheck, Surface: w.surface, Version: versionString(),
 		KeepOpen: c.KeepOpen, IdleTimeout: time.Duration(c.IdleMinutes) * time.Minute,
-		OnIdle: turns.idle, Diff: turns.diff, ClaudeReview: turns.claudeReview})
+		OnIdle: turns.idle, OnTurn: turns.start, Diff: turns.diff, ClaudeReview: turns.claudeReview})
 	finish(c, j, dir, turns.allTasks(), base, &st, runErr)
 	if runErr != nil {
 		return 1, runErr
@@ -387,6 +387,9 @@ func finish(c config.Config, j *job.Job, dir, task string, base review.Baseline,
 	}
 	if ch.Patch != "" {
 		_ = j.WriteFile("diff.patch", ch.Patch)
+	} else {
+		// a --keep-open job may have written one for an earlier turn
+		_ = os.Remove(filepath.Join(j.Dir, "diff.patch"))
 	}
 	final, _ := os.ReadFile(filepath.Join(j.Dir, "final.md"))
 	writeReport := func() {
@@ -403,7 +406,7 @@ func finish(c config.Config, j *job.Job, dir, task string, base review.Baseline,
 		}
 		return
 	}
-	if !claudeReview(c, j, dir, task, "review.md") {
+	if !claudeReview(context.Background(), c, j, dir, task, "review.md") {
 		return
 	}
 	*st = j.Snapshot()
@@ -412,9 +415,9 @@ func finish(c config.Config, j *job.Job, dir, task string, base review.Baseline,
 
 // claudeReview runs the Claude review of the job's diff.patch and writes
 // it to name in the job folder. It reports whether it worked.
-func claudeReview(c config.Config, j *job.Job, dir, task, name string) bool {
+func claudeReview(parent context.Context, c config.Config, j *job.Job, dir, task, name string) bool {
 	j.Say("review started (claude %s, %s)", c.Review.Model, c.Review.Effort)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(c.Review.TimeoutMinutes)*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, time.Duration(c.Review.TimeoutMinutes)*time.Minute)
 	defer cancel()
 	r, err := review.Claude{Exe: c.Ask.ClaudeExe, Model: c.Review.Model, Effort: c.Review.Effort}.Review(ctx, dir, j.Dir, task)
 	if err != nil {
@@ -574,7 +577,7 @@ func cmdDone(args []string) error {
 	if err != nil {
 		return err
 	}
-	return queue(dir, "DONE", "done")
+	return queue(dir, time.Now().Format("20060102-150405.000")+".done", "done")
 }
 
 func queue(dir, name, text string) error {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,21 +23,32 @@ type turns struct {
 	task string
 	base review.Baseline // the job's start
 
-	mu   sync.Mutex
-	last review.Baseline // the end of the previous turn
+	mu       sync.Mutex
+	last     review.Baseline // the start of the current turn
+	tampered bool            // git files changed: no more git runs
 }
 
 func newTurns(c config.Config, j *job.Job, dir, task string, base review.Baseline) *turns {
 	return &turns{c: c, j: j, dir: dir, task: task, base: base, last: base}
 }
 
+// start is called as turn n (2 and on) starts: its baseline is taken now,
+// so edits made while the job was idle are not counted as Gemini's.
+func (t *turns) start(n int, kind, asked string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if kind == "task" {
+		t.task += fmt.Sprintf("\n\nTask %d (same session):\n%s", n, asked)
+	}
+	if !t.tampered {
+		t.last = review.Take(t.dir)
+	}
+}
+
 // idle is called as turn n ends.
 func (t *turns) idle(n int, kind, asked, final string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if kind == "task" && n > 1 {
-		t.task += fmt.Sprintf("\n\nTask %d (same session):\n%s", n, asked)
-	}
 	name := fmt.Sprintf("%02d-%s", n, kind)
 	sub := filepath.Join("turns", name)
 	_ = os.MkdirAll(filepath.Join(t.j.Dir, sub), 0o755)
@@ -52,7 +64,9 @@ func (t *turns) idle(n int, kind, asked, final string) {
 	if kind == "review" && len(ch.Files) > 0 {
 		t.j.Say("WARNING files changed during the review turn: %s", strings.Join(ch.Files, ", "))
 	}
-	t.last = review.Take(t.dir)
+	if len(ch.Tampered) > 0 {
+		t.tampered = true
+	}
 	t.writeTotal(final)
 }
 
@@ -77,7 +91,7 @@ func (t *turns) diff() string {
 }
 
 // claudeReview runs the Claude review of the job so far, while it is idle.
-func (t *turns) claudeReview() {
+func (t *turns) claudeReview(ctx context.Context) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	final, _ := os.ReadFile(filepath.Join(t.j.Dir, "final.md"))
@@ -97,7 +111,7 @@ func (t *turns) claudeReview() {
 		}
 		n++
 	}
-	claudeReview(t.c, t.j, t.dir, t.task, fmt.Sprintf("review-%02d.md", n))
+	claudeReview(ctx, t.c, t.j, t.dir, t.task, fmt.Sprintf("review-%02d.md", n))
 }
 
 // allTasks is every task given in the job, for the final report and review.

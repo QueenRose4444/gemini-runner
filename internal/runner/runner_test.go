@@ -105,6 +105,15 @@ func fakeAgent() {
 			}
 			reply(f.ID, map[string]any{"sessionId": "S1"})
 		case "session/set_config_option", "session/set_mode":
+			if d := os.Getenv("FAKE_RECORD"); d != "" && f.Method == "session/set_mode" {
+				var m struct {
+					ModeID string `json:"modeId"`
+				}
+				json.Unmarshal(f.Params, &m)
+				fh, _ := os.OpenFile(filepath.Join(d, "modes.txt"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+				fmt.Fprintln(fh, m.ModeID)
+				fh.Close()
+			}
 			reply(f.ID, map[string]any{})
 		case "session/prompt":
 			prompts++
@@ -403,5 +412,117 @@ func TestKeepOpen(t *testing.T) {
 	// the review turn: git diff allowed; go test and the edit refused
 	if st.State != "finished" || st.Permissions.Allowed != 1 || st.Permissions.Denied != 2 {
 		t.Fatalf("status %+v\n%s", st, out.String())
+	}
+}
+
+// A task queued before DONE still runs: DONE waits for queued work.
+func TestKeepOpenDoneAfterQueuedTask(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_AGENT", "1")
+	t.Setenv("FAKE_SIMPLE", "1")
+	c := config.Default()
+	c.AgyExe = exe
+	c.JobsDir = t.TempDir()
+	c.Finish()
+	var out bytes.Buffer
+	j, err := job.Create(c.JobsDir, "keep2", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	job.PutInbox(j.Dir, "1.task", "second")
+	job.PutInbox(j.Dir, "DONE", "done")
+	var n int
+	st, err := runner.Run(context.Background(), runner.Options{Cfg: c, Folder: t.TempDir(), Task: "first", Job: j,
+		Asker: ask.Deny{}, KeepOpen: true, IdleTimeout: time.Minute,
+		OnIdle: func(int, string, string, string) { n++ }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.State != "finished" || n != 2 {
+		t.Fatalf("state %s after %d turns, want finished after 2\n%s", st.State, n, out.String())
+	}
+}
+
+// keepOpenJob starts a --keep-open job on the fake agent and returns it with
+// a channel for its end state and a wait-for-idle helper.
+func keepOpenJob(t *testing.T, mode string) (*job.Job, chan job.Status, func(n int), *bytes.Buffer) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_AGENT", "1")
+	t.Setenv("FAKE_SIMPLE", "1")
+	c := config.Default()
+	c.AgyExe = exe
+	c.JobsDir = t.TempDir()
+	c.Mode = mode
+	c.Finish()
+	out := &bytes.Buffer{}
+	j, err := job.Create(c.JobsDir, "k", out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(j.Close)
+	var mu sync.Mutex
+	turns := 0
+	done := make(chan job.Status, 1)
+	go func() {
+		st, _ := runner.Run(context.Background(), runner.Options{Cfg: c, Folder: t.TempDir(), Task: "first", Job: j,
+			Asker: ask.Deny{}, KeepOpen: true, IdleTimeout: time.Minute,
+			OnIdle: func(int, string, string, string) { mu.Lock(); turns++; mu.Unlock() },
+			Diff:   func() string { return "diff --git a/x b/x" }})
+		done <- st
+	}()
+	wait := func(n int) {
+		t.Helper()
+		for i := 0; i < 200; i++ {
+			mu.Lock()
+			got := turns
+			mu.Unlock()
+			if got >= n && j.Snapshot().State == "idle" {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("not idle after turn %d\n%s", n, out.String())
+	}
+	return j, done, wait, out
+}
+
+// STOP while idle ends the job at once (no prompt to wait for).
+func TestKeepOpenStopWhileIdle(t *testing.T) {
+	j, done, wait, out := keepOpenJob(t, "")
+	wait(1)
+	t0 := time.Now()
+	job.PutInbox(j.Dir, "STOP", "stop")
+	select {
+	case st := <-done:
+		if st.State != "stopped" || time.Since(t0) > 5*time.Second {
+			t.Fatalf("state %s after %s\n%s", st.State, time.Since(t0), out.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("STOP did not end the idle job\n%s", out.String())
+	}
+}
+
+// In accept-edits mode a review turn runs in default mode, then the mode
+// goes back.
+func TestKeepOpenReviewModeSwitch(t *testing.T) {
+	rec := t.TempDir()
+	t.Setenv("FAKE_RECORD", rec)
+	j, done, wait, out := keepOpenJob(t, "accept-edits")
+	wait(1)
+	job.PutInbox(j.Dir, "1.review", "")
+	wait(2)
+	job.PutInbox(j.Dir, "2.done", "done")
+	<-done
+	b, _ := os.ReadFile(filepath.Join(rec, "modes.txt"))
+	if got := strings.Fields(string(b)); strings.Join(got, ",") != "accept-edits,default,accept-edits" {
+		t.Fatalf("modes %v\n%s", got, out.String())
 	}
 }
