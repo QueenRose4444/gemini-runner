@@ -18,6 +18,7 @@ import (
 	"github.com/QueenRose4444/gemini-runner/internal/ask"
 	"github.com/QueenRose4444/gemini-runner/internal/config"
 	"github.com/QueenRose4444/gemini-runner/internal/job"
+	"github.com/QueenRose4444/gemini-runner/internal/mcp"
 	"github.com/QueenRose4444/gemini-runner/internal/policy"
 	"github.com/QueenRose4444/gemini-runner/internal/proc"
 	"github.com/QueenRose4444/gemini-runner/internal/text"
@@ -32,8 +33,10 @@ type Options struct {
 	// Instructions are the user's standing rules, added after the
 	// Preamble in Gemini's system prompt.
 	Instructions string
-	Job          *job.Job
-	Asker        ask.Asker
+	// MCP is the session's MCP servers and tool rules (nil: none).
+	MCP   *mcp.Session
+	Job   *job.Job
+	Asker ask.Asker
 	// Guard lists repository files (git config, hooks) changed since the
 	// start; when it reports any, every request is denied and the job stops.
 	// It runs on every request and after every finished tool call.
@@ -213,7 +216,11 @@ func (r *run) main(ctx context.Context) error {
 	var sess struct {
 		SessionID string `json:"sessionId"`
 	}
-	newParams := map[string]any{"cwd": r.o.Folder, "mcpServers": []any{}}
+	servers := []any{}
+	if r.o.MCP != nil {
+		servers = r.o.MCP.Params
+	}
+	newParams := map[string]any{"cwd": r.o.Folder, "mcpServers": servers}
 	inSystem := init.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
 	if inSystem {
 		newParams["_meta"] = map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": r.systemText()}}}
@@ -519,7 +526,27 @@ func (r *run) onRequest(method string, params json.RawMessage) (any, *acp.RPCErr
 	var action string
 	var d policy.Decision
 	switch {
-	case tc.Kind == "execute" || tc.Name == "run_command":
+	case tc.Name == "call_mcp_tool" || strings.HasPrefix(tc.Name, "mcp_"):
+		// agy 1.5.30: call_mcp_tool {ServerName, ToolName, Arguments};
+		// agy 1.5.22: mcp_<server>_<tool>
+		name, _ := r.o.MCP.Split(tc.Name)
+		if tc.Name == "call_mcp_tool" {
+			name = r.o.MCP.Name(str("ServerName"), str("ToolName"))
+		}
+		args, _ := json.Marshal(tc.Raw["Arguments"])
+		if tc.Raw["Arguments"] == nil {
+			args, _ = json.Marshal(tc.Raw)
+		}
+		action = "MCP " + name + " " + oneLine(string(args), 400)
+		switch r.o.MCP.Verdict(name) {
+		case "deny":
+			d = policy.Decision{Verdict: policy.Deny, Reason: "MCP deny rule: " + name}
+		case "allow":
+			d = policy.Decision{Verdict: policy.Allow, Reason: "MCP allow rule: " + name}
+		default:
+			d = policy.Decision{Verdict: policy.Ask, Reason: "MCP tool " + name + " is not on the allow list"}
+		}
+	case tc.Name == "run_command" || (tc.Name == "" && tc.Kind == "execute"):
 		action = str("CommandLine")
 		if action == "" {
 			action = tc.Title
@@ -544,7 +571,7 @@ func (r *run) onRequest(method string, params json.RawMessage) (any, *acp.RPCErr
 	// may have changed: once it has, the judge sees the change first (and a
 	// command asked anyway carries the change with it)
 	diff, approvalKey := "", ""
-	isExec := tc.Kind == "execute" || tc.Name == "run_command"
+	isExec := tc.Name == "run_command" || (tc.Name == "" && tc.Kind == "execute")
 	if isExec && d.Verdict != policy.Deny && action != "" && r.o.Surface != nil && r.pol.RunsCode(action) {
 		if files, dd, key := r.o.Surface(maxSurfaceDiff); len(files) > 0 {
 			changed := "build, test or tool-config files changed during the job: " + strings.Join(files, ", ")

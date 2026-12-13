@@ -29,6 +29,7 @@ import (
 	"github.com/QueenRose4444/gemini-runner/internal/ask"
 	"github.com/QueenRose4444/gemini-runner/internal/config"
 	"github.com/QueenRose4444/gemini-runner/internal/job"
+	"github.com/QueenRose4444/gemini-runner/internal/mcp"
 	"github.com/QueenRose4444/gemini-runner/internal/policy"
 	"github.com/QueenRose4444/gemini-runner/internal/review"
 	"github.com/QueenRose4444/gemini-runner/internal/runner"
@@ -200,6 +201,10 @@ func cmdRun(args []string) (int, error) {
 	if err != nil {
 		return 2, err
 	}
+	mcpSession, err := mcp.Resolve(c.MCP, nil)
+	if err != nil {
+		return 2, err
+	}
 	dir := *folder
 	if dir == "" {
 		dir, _ = os.Getwd()
@@ -226,6 +231,7 @@ func cmdRun(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	j.Redact = mcpSession.Redact
 	defer j.Close()
 	j.Status.Folder, j.Status.Model, j.Status.Effort, j.Status.Mode, j.Status.Ask = dir, c.Model, c.Effort, c.Mode, c.Ask.Via
 	_ = ask.WriteJSON(filepath.Join(j.Dir, "job.json"), map[string]any{
@@ -252,7 +258,7 @@ func cmdRun(args []string) (int, error) {
 			j.Say("WARNING agy hooks in the project run their commands without asking the runner: %s", strings.Join(h, ", "))
 		}
 	}
-	st, runErr := runner.Run(ctx, runner.Options{Cfg: c, Folder: dir, AddDirs: addDirs, Task: text, Instructions: instr, Job: j, Asker: asker,
+	st, runErr := runner.Run(ctx, runner.Options{Cfg: c, Folder: dir, AddDirs: addDirs, Task: text, Instructions: instr, MCP: mcpSession, Job: j, Asker: asker,
 		Guard: w.tampered, RepoCheck: w.repoCheck, Surface: w.surface, Version: versionString()})
 	finish(c, j, dir, text, base, &st, runErr)
 	if runErr != nil {

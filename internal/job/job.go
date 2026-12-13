@@ -92,6 +92,16 @@ type Job struct {
 	events *os.File
 	frames *os.File
 	t0     time.Time
+	// Redact, when set (before the job starts), takes secrets out of
+	// everything the job writes: frames, events, output lines and files.
+	Redact func([]byte) []byte
+}
+
+func (j *Job) redact(b []byte) []byte {
+	if j.Redact == nil {
+		return b
+	}
+	return j.Redact(b)
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
@@ -161,7 +171,7 @@ func (j *Job) Elapsed() time.Duration { return time.Since(j.t0) }
 func (j *Job) Frame(dir string, raw []byte) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	fmt.Fprintf(j.frames, `{"t":%.3f,"dir":%q,"msg":%s}`+"\n", j.Elapsed().Seconds(), dir, validJSON(raw))
+	fmt.Fprintf(j.frames, `{"t":%.3f,"dir":%q,"msg":%s}`+"\n", j.Elapsed().Seconds(), dir, j.redact(validJSON(raw)))
 }
 
 func validJSON(raw []byte) []byte {
@@ -182,14 +192,14 @@ func (j *Job) Event(kind string, fields map[string]any) {
 	b, _ := json.Marshal(fields)
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	j.events.Write(append(b, '\n'))
+	j.events.Write(append(j.redact(b), '\n'))
 }
 
 // Say prints one line to the runner's output, prefixed with the time.
 func (j *Job) Say(format string, a ...any) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	fmt.Fprintf(j.out, "%7.1fs  %s\n", j.Elapsed().Seconds(), fmt.Sprintf(format, a...))
+	fmt.Fprintf(j.out, "%7.1fs  %s\n", j.Elapsed().Seconds(), j.redact([]byte(fmt.Sprintf(format, a...))))
 }
 
 // Save writes status.json.
@@ -223,7 +233,7 @@ func (j *Job) Update(f func(s *Status)) {
 
 // WriteFile writes a file in the job folder.
 func (j *Job) WriteFile(name, text string) error {
-	return os.WriteFile(filepath.Join(j.Dir, name), []byte(text), 0o644)
+	return os.WriteFile(filepath.Join(j.Dir, name), j.redact([]byte(text)), 0o644)
 }
 
 // Close flushes the logs.

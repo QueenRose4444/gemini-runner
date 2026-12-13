@@ -4,13 +4,21 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
 ### Added
 
 - `instructions` and `instructionsFile` settings, and `--instructions-file`: your standing rules for
   Gemini, added to its system prompt after the runner's own.
+- MCP servers for Gemini (`mcp.servers`, stdio or Streamable HTTP), with `mcp.allow` and `mcp.deny`
+  rules over `server/tool`; other MCP calls go to the judge. `$env:NAME` values are read at job
+  start, never written to the job folder, and replaced with `***` in its logs and reports.
 
 ### Changed
 
+- Only agy's `run_command` is checked as a shell command. agy 1.5.30 sends MCP calls as
+  `call_mcp_tool` with kind `execute`; before this, the runner read such a call's title as a
+  command line (it was always asked, never allowed by the safe list).
 - The runner's rules go in agy's system prompt (`_meta.antigravity.systemPrompt.append` on
   `session/new`) when agy offers it, so the task prompt is the task alone. Older agents get them
   before the task as before.

@@ -253,7 +253,35 @@ up to date automatically unless you override `rules`). See
 | `extraSafe`, `extraDeny` | `[]` — regexes added on top of the built-in lists (e.g. `["make (test\|build)"]`) |
 | `rules.safe`, `rules.deny`, `rules.askIf` | the built-in lists; setting these **replaces** them, so prefer `extraSafe`/`extraDeny` |
 | `instructions`, `instructionsFile` | none. Your standing rules for Gemini (e.g. "never edit files under `gen/`"), added to its system prompt after the runner's own rules; the file is read at job start, a relative path is from the config file's folder; 32 KB at most |
+| `mcp.servers`, `mcp.allow`, `mcp.deny` | none; see [MCP servers](#mcp-servers) |
 | `rules.agentConfigEdits` | `deny`; `ask` sends writes to agy's own config to the judge instead (see [agy's own config](#agys-own-config)) |
+
+## MCP servers
+
+Give Gemini MCP servers in the config file. Each tool call is checked by its `server/tool` name:
+`mcp.deny` refuses it, `mcp.allow` runs it, anything else goes to the judge. The patterns are regular
+expressions matched against the whole name, case ignored.
+
+```json
+"mcp": {
+  "servers": [
+    { "name": "docs", "command": "node", "args": ["tools/docs-mcp.js"], "env": { "DOCS_TOKEN": "$env:DOCS_TOKEN" } },
+    { "name": "tracker", "type": "http", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer $env:TRACKER_KEY" } }
+  ],
+  "allow": ["docs/(search|read_.*)"],
+  "deny":  ["tracker/delete_.*"]
+}
+```
+
+- `$env:NAME` in a value is read from the environment when the job starts. A job does not start if a
+  named variable is unset. The values are kept out of `job.json` and replaced with `***` in
+  everything the job folder holds.
+- Server names: letters, digits, `_` and `-` (agy refuses spaces). HTTP servers must speak Streamable
+  HTTP; agy does not support SSE servers.
+- An MCP tool can do anything its server can: the runner's path and command checks don't reach
+  inside it. Only allow tools whose effects you would accept without being asked.
+- A local server runs as a child of agy with the project folder as its working folder.
+- The MCP servers in agy's own config are started by agy but Gemini gets no tools from them.
 
 ## The job folder
 

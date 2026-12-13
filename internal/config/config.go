@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/QueenRose4444/gemini-runner/internal/mcp"
 	"github.com/QueenRose4444/gemini-runner/internal/policy"
 )
 
@@ -91,6 +92,10 @@ type Config struct {
 	// the config file's folder.
 	Instructions     string `json:"instructions,omitempty"`
 	InstructionsFile string `json:"instructionsFile,omitempty"`
+	// MCP gives Gemini MCP servers and decides their tool calls. Values may
+	// name environment variables ($env:NAME), read at job start and never
+	// written to the job folder.
+	MCP mcp.Config `json:"mcp"`
 }
 
 // MaxInstructions caps the instructions text (setting and file together).
