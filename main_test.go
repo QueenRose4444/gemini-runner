@@ -436,3 +436,30 @@ func TestUsageHasExamplesCodesAndRepo(t *testing.T) {
 		}
 	}
 }
+
+func TestReadResumable(t *testing.T) {
+	write := func(dir string, st job.Status, folder string) {
+		os.MkdirAll(dir, 0o755)
+		b, _ := json.Marshal(st)
+		os.WriteFile(filepath.Join(dir, "status.json"), b, 0o644)
+		b, _ = json.Marshal(map[string]any{"folder": folder, "addDirs": []string{"x"}})
+		os.WriteFile(filepath.Join(dir, "job.json"), b, 0o644)
+	}
+	base := t.TempDir()
+	ended := filepath.Join(base, "ended")
+	write(ended, job.Status{State: "finished", SessionID: "S9"}, "C:/proj")
+	r, err := readResumable(ended)
+	if err != nil || r.SessionID != "S9" || r.Folder != "C:/proj" || len(r.AddDirs) != 1 {
+		t.Fatalf("got %+v, %v", r, err)
+	}
+	live := filepath.Join(base, "live")
+	write(live, job.Status{State: "idle", SessionID: "S1", RunnerPID: os.Getpid()}, "C:/proj")
+	if _, err := readResumable(live); err == nil || !strings.Contains(err.Error(), "still idle") {
+		t.Fatalf("a live job must not be resumed: %v", err)
+	}
+	none := filepath.Join(base, "none")
+	write(none, job.Status{State: "failed"}, "C:/proj")
+	if _, err := readResumable(none); err == nil {
+		t.Fatal("a job with no session must not be resumed")
+	}
+}

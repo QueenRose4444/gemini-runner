@@ -5,6 +5,7 @@
 //	gemini-runner run          --task-file task.md [--folder DIR] [--model M] [--effort E] ...
 //	gemini-runner say          [--job ID|DIR|latest] [--] "message for Gemini"
 //	gemini-runner stop         [--job ...]
+//	gemini-runner resume       [--job ID] [run flags] [--] "next task"   (continue an ended job's session)
 //	gemini-runner task         [--job ...] [--task-file F] [--] "next task"   (jobs run with --keep-open)
 //	gemini-runner review       [--job ...] [--by gemini|claude] [--] ["focus"]
 //	gemini-runner done         [--job ...]
@@ -20,6 +21,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -34,6 +36,7 @@ import (
 	"github.com/QueenRose4444/gemini-runner/internal/job"
 	"github.com/QueenRose4444/gemini-runner/internal/mcp"
 	"github.com/QueenRose4444/gemini-runner/internal/policy"
+	"github.com/QueenRose4444/gemini-runner/internal/proc"
 	"github.com/QueenRose4444/gemini-runner/internal/review"
 	"github.com/QueenRose4444/gemini-runner/internal/runner"
 	"github.com/QueenRose4444/gemini-runner/internal/update"
@@ -73,6 +76,8 @@ func dispatch(args []string) int {
 		err = cmdSay(rest)
 	case "stop":
 		err = cmdStop(rest)
+	case "resume":
+		code, err = cmdResume(rest)
 	case "task":
 		err = cmdTask(rest)
 	case "review":
@@ -128,8 +133,18 @@ func loadConfig(path string) (config.Config, error) {
 	return c, nil
 }
 
-func cmdRun(args []string) (int, error) {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+func cmdRun(args []string) (int, error) { return runJob("run", args) }
+
+// cmdResume continues the agy session of a job that has ended, as a new
+// job in the same folder: Gemini keeps its context.
+func cmdResume(args []string) (int, error) { return runJob("resume", args) }
+
+func runJob(verb string, args []string) (int, error) {
+	fs := flag.NewFlagSet(verb, flag.ExitOnError)
+	var jobRef *string
+	if verb == "resume" {
+		jobRef = fs.String("job", "latest", "the ended job whose Gemini session continues (ID, folder or latest)")
+	}
 	cfgPath := fs.String("config", "", "config file (default: gemini-runner/config.json in your user config folder; 'gemini-runner config path' prints it)")
 	folder := fs.String("folder", "", "project folder Gemini works in (default: current folder)")
 	task := fs.String("task", "", "the task text")
@@ -154,9 +169,14 @@ func cmdRun(args []string) (int, error) {
 	fs.Var(&addDirs, "add-dir", "extra folder Gemini may use (repeatable)")
 	fs.Var(&safe, "safe", "extra safe-list regex for this job, whole command segment (repeatable)")
 	fs.Var(&deny, "deny", "extra deny regex for this job (repeatable)")
-	fs.Parse(args)
-	if fs.NArg() > 0 {
-		return 2, usageErr("unexpected argument %q: give the task with --task or --task-file", fs.Arg(0))
+	var positional string
+	if verb == "resume" {
+		positional = strings.Join(parseInterspersed(fs, args), " ")
+	} else {
+		fs.Parse(args)
+		if fs.NArg() > 0 {
+			return 2, usageErr("unexpected argument %q: give the task with --task or --task-file", fs.Arg(0))
+		}
 	}
 
 	c, err := loadConfig(*cfgPath)
@@ -201,6 +221,9 @@ func cmdRun(args []string) (int, error) {
 	c.Finish()
 
 	text := *task
+	if text == "" {
+		text = positional
+	}
 	if *taskFile != "" {
 		b, err := os.ReadFile(*taskFile)
 		if err != nil {
@@ -221,6 +244,25 @@ func cmdRun(args []string) (int, error) {
 	mcpSession, err := mcp.Resolve(c.MCP, nil)
 	if err != nil {
 		return 2, err
+	}
+	var resumeSession, resumedFrom string
+	if verb == "resume" {
+		old, err := resolveJob(*jobRef, *cfgPath)
+		if err != nil {
+			return 2, err
+		}
+		prev, err := readResumable(old)
+		if err != nil {
+			return 2, err
+		}
+		if *folder != "" {
+			if abs, _ := filepath.Abs(*folder); !strings.EqualFold(filepath.Clean(abs), filepath.Clean(prev.Folder)) {
+				return 2, usageErr("--folder must be the job's own folder (%s) to resume its session", prev.Folder)
+			}
+		}
+		*folder = prev.Folder
+		addDirs = append(prev.AddDirs, addDirs...)
+		resumeSession, resumedFrom = prev.SessionID, filepath.Base(old)
 	}
 	dir := *folder
 	if dir == "" {
@@ -253,7 +295,7 @@ func cmdRun(args []string) (int, error) {
 	j.Status.Folder, j.Status.Model, j.Status.Effort, j.Status.Mode, j.Status.Ask = dir, c.Model, c.Effort, c.Mode, c.Ask.Via
 	j.Status.KeepOpen = c.KeepOpen
 	_ = ask.WriteJSON(filepath.Join(j.Dir, "job.json"), map[string]any{
-		"task": text, "folder": dir, "addDirs": addDirs, "config": c, "created": time.Now(),
+		"task": text, "folder": dir, "addDirs": addDirs, "config": c, "created": time.Now(), "resumedFrom": resumedFrom,
 	})
 	j.Save()
 	fmt.Printf("JOB %s\n", j.Dir)
@@ -276,9 +318,12 @@ func cmdRun(args []string) (int, error) {
 			j.Say("WARNING agy hooks in the project run their commands without asking the runner: %s", strings.Join(h, ", "))
 		}
 	}
+	if resumedFrom != "" {
+		j.Say("RESUMED the Gemini session of job %s", resumedFrom)
+	}
 	turns := newTurns(c, j, dir, text, base)
 	st, runErr := runner.Run(ctx, runner.Options{Cfg: c, Folder: dir, AddDirs: addDirs, Task: text, Instructions: instr, MCP: mcpSession, Job: j, Asker: asker,
-		Guard: w.tampered, RepoCheck: w.repoCheck, Surface: w.surface, Version: versionString(),
+		Guard: w.tampered, RepoCheck: w.repoCheck, Surface: w.surface, Version: versionString(), ResumeSession: resumeSession,
 		KeepOpen: c.KeepOpen, IdleTimeout: time.Duration(c.IdleMinutes) * time.Minute,
 		OnIdle: turns.idle, OnTurn: turns.start, Diff: turns.diff, ClaudeReview: turns.claudeReview})
 	finish(c, j, dir, turns.allTasks(), base, &st, runErr)
@@ -712,4 +757,37 @@ func makeAsker(c config.Config, dir string, notify func(string)) ask.Asker {
 		return ask.Deny{}
 	}
 	return claude
+}
+
+// resumable is what resume needs from an ended job.
+type resumable struct {
+	Folder    string
+	AddDirs   []string
+	SessionID string
+}
+
+func readResumable(dir string) (resumable, error) {
+	var r resumable
+	st, err := job.ReadStatus(dir)
+	if err != nil {
+		return r, fmt.Errorf("job %s: %w", filepath.Base(dir), err)
+	}
+	if job.Active(st.State) && proc.Alive(st.RunnerPID) {
+		return r, fmt.Errorf("job %s is still %s: give it more work with task or say instead", filepath.Base(dir), st.State)
+	}
+	if st.SessionID == "" {
+		return r, fmt.Errorf("job %s has no agy session to resume (it ended before one started)", filepath.Base(dir))
+	}
+	var meta struct {
+		Folder  string   `json:"folder"`
+		AddDirs []string `json:"addDirs"`
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "job.json"))
+	if err == nil {
+		err = json.Unmarshal(b, &meta)
+	}
+	if err != nil || meta.Folder == "" {
+		return r, fmt.Errorf("job %s: job.json has no folder", filepath.Base(dir))
+	}
+	return resumable{Folder: meta.Folder, AddDirs: meta.AddDirs, SessionID: st.SessionID}, nil
 }

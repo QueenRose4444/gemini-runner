@@ -46,6 +46,10 @@ type Options struct {
 	// n is the turn number, kind "task" or "review", text what was asked
 	// (the task, or the review's focus) and final Gemini's last reply.
 	OnIdle func(n int, kind, text, final string)
+	// ResumeSession, when set, continues that earlier agy session
+	// (session/resume) instead of starting one: Gemini keeps its context,
+	// and its system prompt is the one the session was started with.
+	ResumeSession string
 	// OnTurn is called as turn n (2 and on) starts, before its prompt.
 	OnTurn func(n int, kind, text string)
 	// Diff returns the diff of the work so far, for a Gemini review turn.
@@ -246,6 +250,9 @@ func (r *run) main(ctx context.Context) error {
 	var init struct {
 		AgentInfo         struct{ Name, Version string } `json:"agentInfo"`
 		AgentCapabilities struct {
+			SessionCapabilities struct {
+				Resume *struct{} `json:"resume"`
+			} `json:"sessionCapabilities"`
 			Meta struct {
 				Antigravity struct {
 					SystemPrompt struct {
@@ -274,7 +281,18 @@ func (r *run) main(ctx context.Context) error {
 	if inSystem {
 		newParams["_meta"] = map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": r.systemText()}}}
 	}
-	if err := client.Call(setup, "session/new", newParams, &sess); err != nil {
+	if r.o.ResumeSession != "" {
+		if init.AgentCapabilities.SessionCapabilities.Resume == nil {
+			return fmt.Errorf("this agy does not offer session/resume")
+		}
+		// the system prompt stays the one the session started with
+		delete(newParams, "_meta")
+		newParams["sessionId"] = r.o.ResumeSession
+		if err := client.Call(setup, "session/resume", newParams, nil); err != nil {
+			return fmt.Errorf("session/resume %s: %w", r.o.ResumeSession, err)
+		}
+		sess.SessionID = r.o.ResumeSession
+	} else if err := client.Call(setup, "session/new", newParams, &sess); err != nil {
 		return fmt.Errorf("session/new: %w", err)
 	}
 	r.mu.Lock()
@@ -294,17 +312,24 @@ func (r *run) main(ctx context.Context) error {
 		}
 	}
 	r.j.Update(func(s *job.Status) { s.State = "running"; s.SessionID = r.sid })
-	r.j.Say("session %s · %s %s · mode %s · ask via %s", r.sid, c.Model, c.Effort, c.Mode, c.Ask.Via)
+	verb := "session"
+	if r.o.ResumeSession != "" {
+		verb = "resumed session"
+	}
+	r.j.Say("%s %s · %s %s · mode %s · ask via %s", verb, r.sid, c.Model, c.Effort, c.Mode, c.Ask.Via)
 	r.j.Event("session", map[string]any{"sessionId": r.sid, "agent": init.AgentInfo.Name + " " + init.AgentInfo.Version,
 		"model": c.Model, "effort": c.Effort, "mode": c.Mode, "rulesInSystemPrompt": inSystem,
-		"instructions": len(r.o.Instructions)})
+		"instructions": len(r.o.Instructions), "resumed": r.o.ResumeSession != ""})
 
 	r.mu.Lock()
 	r.turn, r.turnSeq, r.turnStart, r.turnText = 1, 1, time.Now(), r.o.Task
 	r.mu.Unlock()
-	if inSystem {
+	switch {
+	case r.o.ResumeSession != "":
+		r.sendPrompt("task", "Next task (this session continues; the same rules apply):\n"+r.o.Task)
+	case inSystem:
 		r.sendPrompt("task", r.o.Task)
-	} else {
+	default:
 		r.sendPrompt("task", r.systemText()+"\n\nTask:\n"+r.o.Task)
 	}
 

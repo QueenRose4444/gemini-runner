@@ -11,6 +11,8 @@ All notable changes are listed here. Versions follow [semantic versioning](https
   or `--by claude` for the Claude review) and `done`. Each turn's diff and reply go in
   `turns/NN-task/` or `turns/NN-review/`; the job timeout applies per turn and an idle job ends
   after `idleMinutes` (30).
+- `resume --job ID "next task"`: continues the agy session of a job that has ended, as a new job in
+  the same folder, so Gemini keeps its context. Takes the same flags as `run`.
 
 ### Fixed
 

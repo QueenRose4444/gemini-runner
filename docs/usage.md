@@ -134,6 +134,24 @@ gemini-runner done --job <id>                                             # end:
 - The end of the job is as usual: the final `diff.patch` and `report.md` cover every task, and the
   `review.via` review runs on the whole job.
 
+## Continuing an ended job (`resume`)
+
+`resume` picks up the Gemini session of a job that has ended, with a new task. Gemini keeps its
+context from that job (what it read, changed and was told):
+
+```sh
+gemini-runner resume --job <id> "Now handle the empty-input case too"
+gemini-runner resume --job latest --keep-open --task-file next.md
+```
+
+- It runs as a **new job** in the same project folder (and the same `--add-dir` folders), with its
+  own job folder, diff and report. `job.json` names the job it came from (`resumedFrom`).
+- It takes the same flags as `run` (`--model`, `--effort`, `--keep-open`, `--review` and so on);
+  `--folder`, if given, must be the old job's folder.
+- The session keeps the system prompt it started with: the runner's rules and the `instructions`
+  of that time.
+- A job that is still running or idle is refused: use `task` or `say` for it.
+
 ## The rules
 
 Each command line Gemini asks to run gets one of three answers:
@@ -212,6 +230,7 @@ gemini-runner check --folder path/to/project --ask "go run ."   # also ask the j
 | `--review-model` | `opus` | |
 | `--surface` | `config` | after Gemini changes build or tool config, ask the judge (with the diff) before safe commands; `tests` also counts test files; `off` |
 | `--timeout` | `90` min | then the turn is cancelled and the state is `timeout` (with `--keep-open`: per turn) |
+| `resume --job ID` | | a separate command: continue an ended job's session; see [Continuing an ended job](#continuing-an-ended-job-resume) |
 | `--keep-open`, `--idle-minutes` | off, `30` | wait for more tasks after the first; see [More than one task](#more-than-one-task---keep-open) |
 | `--mode` | `default` | `default`: every file write is checked by the runner. `accept-edits`: workspace writes are **not** checked (a warning prints). `plan` is accepted too. `auto` is refused. |
 | `--jobs-dir DIR` | user cache folder | where job folders go |

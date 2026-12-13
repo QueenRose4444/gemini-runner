@@ -81,6 +81,7 @@ Commands:
   run           start a job and wait for it to end (prints one line per event)
   say           send Gemini a message mid-job
   stop          end a running job
+  resume        continue an ended job's Gemini session with a new task (a new job)
   task          give a --keep-open job its next task (same session)
   review        review a --keep-open job so far (--by gemini or claude)
   done          end a --keep-open job
@@ -99,7 +100,7 @@ Examples:
   gemini-runner check --folder . "go test ./..."
 
 Exit codes:
-  run                 0 finished  3 needs help, timed out or git files changed
+  run, resume         0 finished  3 needs help, timed out or git files changed
                       4 stopped, cancelled or failed  1 runner error  2 usage error
   check               0 allow  10 ask  11 deny  2 empty command or bad folder
   update --check      0 up to date  10 update available

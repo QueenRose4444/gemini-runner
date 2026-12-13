@@ -107,6 +107,12 @@ gemini-runner done --job "<job-folder>"                         # final diff, re
 Each turn's diff and reply are in `<job-folder>/turns/NN-task/` (or `NN-review/`). An idle job ends
 by itself after 30 minutes (`--idle-minutes`).
 
+To continue a job that has already ended, with Gemini's context from it kept:
+
+```sh
+gemini-runner resume --job "<job-folder>" "follow-up task"   # a new job in the same folder; same flags as run
+```
+
 `say` and `stop` only work on a running (or idle) job. With no `--job` they use the only running job; if none
 is running, or several are, they exit `2` (and list the running ones). `say` and `check` accept flags
 after the text; use `--` before text that contains a flag name.

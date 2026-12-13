@@ -95,10 +95,18 @@ func fakeAgent() {
 		switch f.Method {
 		case "initialize":
 			res := map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "fake", "version": "0"}}
+			if os.Getenv("FAKE_RESUME") == "1" {
+				res["agentCapabilities"] = map[string]any{"sessionCapabilities": map[string]any{"resume": map[string]any{}}}
+			}
 			if os.Getenv("FAKE_SYSPROMPT") == "1" {
 				res["agentCapabilities"] = map[string]any{"_meta": map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": true}}}}
 			}
 			reply(f.ID, res)
+		case "session/resume":
+			if d := os.Getenv("FAKE_RECORD"); d != "" {
+				os.WriteFile(filepath.Join(d, "session-resume.json"), f.Params, 0o644)
+			}
+			reply(f.ID, map[string]any{})
 		case "session/new":
 			if d := os.Getenv("FAKE_RECORD"); d != "" {
 				os.WriteFile(filepath.Join(d, "session-new.json"), f.Params, 0o644)
@@ -524,5 +532,45 @@ func TestKeepOpenReviewModeSwitch(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(rec, "modes.txt"))
 	if got := strings.Fields(string(b)); strings.Join(got, ",") != "accept-edits,default,accept-edits" {
 		t.Fatalf("modes %v\n%s", got, out.String())
+	}
+}
+
+// resume continues the old session: session/resume with its ID, no new
+// system prompt, and a prompt that says the session continues.
+func TestResumeSession(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := t.TempDir()
+	t.Setenv("FAKE_AGENT", "1")
+	t.Setenv("FAKE_SIMPLE", "1")
+	t.Setenv("FAKE_RESUME", "1")
+	t.Setenv("FAKE_RECORD", rec)
+	c := config.Default()
+	c.AgyExe = exe
+	c.JobsDir = t.TempDir()
+	c.Finish()
+	var out bytes.Buffer
+	j, err := job.Create(c.JobsDir, "res", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	st, err := runner.Run(context.Background(), runner.Options{Cfg: c, Folder: t.TempDir(), Task: "more", Job: j,
+		Asker: ask.Deny{}, ResumeSession: "OLD1"})
+	if err != nil || st.State != "finished" || st.SessionID != "OLD1" {
+		t.Fatalf("state %s session %s err %v\n%s", st.State, st.SessionID, err, out.String())
+	}
+	params, _ := os.ReadFile(filepath.Join(rec, "session-resume.json"))
+	if !strings.Contains(string(params), `"sessionId":"OLD1"`) || strings.Contains(string(params), "_meta") {
+		t.Errorf("session/resume params %s", params)
+	}
+	if _, err := os.Stat(filepath.Join(rec, "session-new.json")); err == nil {
+		t.Error("session/new was called")
+	}
+	prompt, _ := os.ReadFile(filepath.Join(rec, "prompt1.txt"))
+	if !strings.HasPrefix(string(prompt), "Next task (this session continues") || !strings.HasSuffix(string(prompt), "more") {
+		t.Errorf("prompt %q", prompt)
 	}
 }
