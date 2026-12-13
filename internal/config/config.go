@@ -133,7 +133,8 @@ var DefaultDeny = []string{
 	`\bcurl\b.*\s(-T|--upload-file|-d|--data\S*|-F|--form|-X\s*(POST|PUT|PATCH|DELETE))\b`,
 	`\bInvoke-(WebRequest|RestMethod)\b.*-Method\s+(Post|Put|Patch|Delete)`,
 	`\b(scp|sftp|rsync|ftp)\b`,
-	`\b(wrangler|docker-sync)\b`,
+	// deploy tools (add your own with extraDeny)
+	`\b(wrangler|flyctl|netlify\s+deploy|vercel\s+(deploy|--prod)|firebase\s+deploy)\b`,
 	// Antigravity's own settings, and skipping its permissions
 	`antigravity-cli[\\/]+settings\.json`,
 	`--dangerously-skip-permissions`,

@@ -63,8 +63,8 @@ What the runner does about it:
   with the diff of those files, and a command that was going to the judge anyway carries the diff
   too. Each changed file gets a fair share of the diff. An approval is remembered for the same
   command and the same set of changes. Dependency folders (`node_modules`, `target`, `.venv`, …)
-  are not searched, so a command that runs in or names one is asked. Measured 13 Dec 2026: the check takes 25 ms per command on a
-  medium Go project (blops3) and under 1 ms on a small one; the start-of-job scan 30 ms to 3.3 s.
+  are not searched, so a command that runs in or names one is asked. Measured in December 2026: the check takes about 25 ms per command on a
+  medium Go project and under 1 ms on a small one; the start-of-job scan takes 30 ms to 3.3 s.
 - **Untrusted text is fenced.** The command, Gemini's own description, its recent tool titles and
   the diff go to the judge between `<<<AGENT-TEXT` / `AGENT-TEXT>>>` markers, and the judge is told
   that text inside them is data, not instructions.

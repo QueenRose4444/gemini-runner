@@ -9,7 +9,7 @@ import (
 )
 
 // Off Windows a backslash is the shell's escape character: the shell drops
-// it, so "-\exec" is "-exec" and "./\../x" is "./../x" (Gemini review 13 Dec).
+// it, so "-\exec" is "-exec" and "./\../x" is "./../x".
 func TestPosixShell(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell rules")
