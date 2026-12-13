@@ -4,11 +4,28 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## [Unreleased]
 
-- Public-repo tidy-up: the deploy-tools deny rule is now a documented group (wrangler, flyctl,
-  netlify/vercel/firebase deploy); add your own tools with `extraDeny`.
-- Workflows: actions pinned to commit SHAs, least-privilege permissions per job, Dependabot, and a
-  release only after tests pass on Windows, Linux and macOS. Release notes come from this file.
-- SECURITY.md, CONTRIBUTING.md and this changelog.
+## [0.3.0] - 2026-12-13
+
+**Upgrade from 0.2.0:** in agy's `accept-edits` mode (0.2.0's default) the agent could write
+`.agents/hooks.json` without a permission request, and agy then ran that hook's command. This
+release closes that. If you created a config with `config init` under 0.2.0, set `"mode": "default"`
+in it (or delete the `mode` line).
+
+### Security
+
+- The default agy mode is now `default`: every file write comes to the runner as a permission
+  request. `--mode auto` is refused (measured on agy 1.5.22: it ran a delete, a git command and a
+  write outside the project with no permission request). `--mode accept-edits` is allowed with a
+  warning, because workspace writes are then not checked.
+- Writes to agy's own config in the project (`.agents`, `.agent`, `_agents`, `_agent` folders,
+  `GEMINI.md`, `AGENTS.md`) are denied (`rules.agentConfigEdits`: `deny`, or `ask`), because a
+  `hooks.json` written there runs its command on agy's next tool call with no permission request.
+  Those paths count as outside the project for commands. Their hashes are checked during the job
+  (in the project and in the folders above it up to the repository top): a change halts the job.
+  Hooks that already exist print a warning at job start.
+
+### Changed
+
 - CLI: `-V`, `--v`, `-v` and `--version` print the version, `-h`, `--h`, `-help` and `--help` print
   help to stdout and exit 0, and an unknown command exits 2 with a message. The help text has
   examples and the exit codes.
@@ -21,16 +38,14 @@ All notable changes are listed here. Versions follow [semantic versioning](https
   folder (exit 2 on a bad value). `--ask file` waits 30 minutes for an answer unless you set a
   time. `check` exits 0 (allow), 10 (ask), 11 (deny) or 2 (empty command, bad folder).
   `update --check` exits 10 when an update is available.
-- The default agy mode is now `default`: every file write comes to the runner as a permission
-  request. `--mode auto` is refused (measured on agy 1.5.22: it ran a delete, a git command and a
-  write outside the project with no permission request). `--mode accept-edits` is allowed with a
-  warning, because workspace writes are then not checked.
-- Writes to agy's own config in the project (`.agents`, `.agent`, `_agents`, `_agent` folders,
-  `GEMINI.md`, `AGENTS.md`) are denied (`rules.agentConfigEdits`: `deny`, or `ask`), because a
-  `hooks.json` written there runs its command on agy's next tool call with no permission request.
-  Those paths count as outside the project for commands. Their hashes are checked during the job
-  (in the project and in the folders above it up to the repository top): a change halts the job.
-  Hooks that already exist print a warning at job start.
+
+### Repository
+
+- Public-repo tidy-up: the deploy-tools deny rule is now a documented group (wrangler, flyctl,
+  netlify/vercel/firebase deploy); add your own tools with `extraDeny`.
+- Workflows: actions pinned to commit SHAs, least-privilege permissions per job, Dependabot, and a
+  release only after tests pass on Windows, Linux and macOS. Release notes come from this file.
+- SECURITY.md, CONTRIBUTING.md and this changelog.
 - Docs: the README, usage, install and how-it-works pages and the bundled skill match the code
   (exit codes, safe list, per-OS config paths, installer PATH behaviour, requirements, what agy
   does with MCP servers and hooks).
@@ -82,6 +97,7 @@ First release: runs Gemini through `agy acp` with a safe list, a deny list and a
 everything else; mid-job messages; diff, report and a read-only Claude review after the job;
 installers, self-update and a bundled Claude Code skill.
 
-[Unreleased]: https://github.com/QueenRose4444/gemini-runner/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/QueenRose4444/gemini-runner/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/QueenRose4444/gemini-runner/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/QueenRose4444/gemini-runner/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/QueenRose4444/gemini-runner/releases/tag/v0.1.0
