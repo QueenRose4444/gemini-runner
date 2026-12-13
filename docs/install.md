@@ -82,7 +82,17 @@ No admin needed. It:
 3. Installs the Claude Code skill (`~/.claude/skills/gemini-runner/SKILL.md`) if Claude Code is
    present (set `$env:GEMINI_RUNNER_NO_SKILL = '1'` before running to skip).
 
-Open a new terminal afterwards so your PATH picks it up.
+Open a new terminal afterwards so your PATH picks it up. The PATH entry is added in the registry
+as your PATH is stored: other entries, `%VARIABLE%` entries included, and the value's type are left
+as they were. Running the installer again while a job is running works (the running exe is moved
+aside). To install a particular release, set `$env:GEMINI_RUNNER_VERSION = 'v0.6.0'` first.
+
+If the installer stops with "Windows would not run …gemini-runner.exe", antivirus refused the new,
+unsigned program: SmartScreen, or a Microsoft Defender attack surface reduction rule such as "Use
+advanced protection against ransomware". Allow that file (or add an ASR-only exclusion for
+`%LOCALAPPDATA%\Programs\gemini-runner` in an admin PowerShell:
+`Add-MpPreference -AttackSurfaceReductionOnlyExclusions "$env:LOCALAPPDATA\Programs\gemini-runner"`),
+then run `gemini-runner version`.
 
 ### macOS / Linux: one-line installer
 
@@ -100,7 +110,11 @@ variable before `curl` is set for curl, not for `sh`):
 ```sh
 curl -fsSL https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/install.sh | INSTALL_DIR="$HOME/bin" sh
 curl -fsSL https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/install.sh | GEMINI_RUNNER_NO_SKILL=1 sh
+curl -fsSL https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/install.sh | GEMINI_RUNNER_VERSION=v0.6.0 sh
 ```
+
+Re-running it while a job is running works: the new file is copied beside the old one and renamed
+over it.
 
 ### Download by hand
 

@@ -4,6 +4,15 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## [Unreleased]
 
+### Fixed
+
+- install.ps1 runs inside a script block (nothing stays set in your PowerShell window), adds its
+  folder to the user PATH in the registry without expanding other entries or changing the value's
+  type, moves a running exe aside before copying, checks that each step ran, and says plainly when
+  antivirus refuses to run the new exe. install.sh copies beside the old file and renames it over
+  (works while a job runs) and gives the zsh profile on macOS. Both download the asset and its
+  checksum from one release tag, and take `GEMINI_RUNNER_VERSION` to install a particular release.
+
 ## [0.6.0] - 2026-12-13
 
 ### Added
