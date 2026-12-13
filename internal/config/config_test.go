@@ -3,6 +3,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/QueenRose4444/gemini-runner/internal/config"
@@ -93,5 +94,29 @@ func TestAskTimeoutDefaultsByWhoAnswers(t *testing.T) {
 				t.Fatalf("timeout = %d, want %d", c.Ask.TimeoutSeconds, tc.want)
 			}
 		})
+	}
+}
+
+func TestInstructions(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "rules.md"), []byte("  from the file\n"), 0o644)
+	cfg := filepath.Join(dir, "config.json")
+	os.WriteFile(cfg, []byte(`{"instructions":"inline","instructionsFile":"rules.md"}`), 0o644)
+	c, err := config.Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.ReadInstructions()
+	if err != nil || got != "inline\n\nfrom the file" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	c.InstructionsFile = filepath.Join(dir, "missing.md")
+	if _, err := c.ReadInstructions(); err == nil {
+		t.Fatal("a missing instructions file must be an error")
+	}
+	c.InstructionsFile = ""
+	c.Instructions = strings.Repeat("x", config.MaxInstructions+1)
+	if _, err := c.ReadInstructions(); err == nil {
+		t.Fatal("instructions over the limit must be an error")
 	}
 }

@@ -8,6 +8,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -84,6 +85,38 @@ type Config struct {
 	// defaults instead of replacing them).
 	ExtraSafe []string `json:"extraSafe"`
 	ExtraDeny []string `json:"extraDeny"`
+	// Instructions are standing rules added to Gemini's system prompt after
+	// the runner's own (e.g. "never edit generated files"). InstructionsFile
+	// is read at job start and added after them; a relative path is from
+	// the config file's folder.
+	Instructions     string `json:"instructions,omitempty"`
+	InstructionsFile string `json:"instructionsFile,omitempty"`
+}
+
+// MaxInstructions caps the instructions text (setting and file together).
+const MaxInstructions = 32 << 10
+
+// ReadInstructions returns Instructions and the InstructionsFile's text
+// together.
+func (c Config) ReadInstructions() (string, error) {
+	parts := []string{}
+	if s := strings.TrimSpace(c.Instructions); s != "" {
+		parts = append(parts, s)
+	}
+	if c.InstructionsFile != "" {
+		b, err := os.ReadFile(c.InstructionsFile)
+		if err != nil {
+			return "", fmt.Errorf("instructionsFile: %w", err)
+		}
+		if s := strings.TrimSpace(string(b)); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	out := strings.Join(parts, "\n\n")
+	if len(out) > MaxInstructions {
+		return "", fmt.Errorf("instructions are %d bytes; the limit is %d", len(out), MaxInstructions)
+	}
+	return out, nil
 }
 
 // DefaultSafe: commands that only build, test, format or read.
@@ -246,6 +279,9 @@ func Load(path string) (Config, error) {
 	}
 	if json.Unmarshal(b, &probe) == nil && probe.Ask.TimeoutSeconds != nil && c.Ask.TimeoutSeconds > 0 {
 		c.Ask.TimeoutSet = true
+	}
+	if c.InstructionsFile != "" && !filepath.IsAbs(c.InstructionsFile) {
+		c.InstructionsFile = filepath.Join(filepath.Dir(path), c.InstructionsFile)
 	}
 	return c, nil
 }

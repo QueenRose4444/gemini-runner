@@ -92,8 +92,15 @@ func fakeAgent() {
 		f := next()
 		switch f.Method {
 		case "initialize":
-			reply(f.ID, map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "fake", "version": "0"}})
+			res := map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "fake", "version": "0"}}
+			if os.Getenv("FAKE_SYSPROMPT") == "1" {
+				res["agentCapabilities"] = map[string]any{"_meta": map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": true}}}}
+			}
+			reply(f.ID, res)
 		case "session/new":
+			if d := os.Getenv("FAKE_RECORD"); d != "" {
+				os.WriteFile(filepath.Join(d, "session-new.json"), f.Params, 0o644)
+			}
 			reply(f.ID, map[string]any{"sessionId": "S1"})
 		case "session/set_config_option", "session/set_mode":
 			reply(f.ID, map[string]any{})
@@ -103,6 +110,9 @@ func fakeAgent() {
 				Prompt []struct{ Text string } `json:"prompt"`
 			}
 			json.Unmarshal(f.Params, &p)
+			if d := os.Getenv("FAKE_RECORD"); d != "" && prompts == 1 {
+				os.WriteFile(filepath.Join(d, "prompt1.txt"), []byte(p.Prompt[0].Text), 0o644)
+			}
 			if prompts == 1 {
 				if askPerm("go test ./...") == "allow" {
 					// a completed update whose content is an array (as agy sends)
@@ -234,5 +244,62 @@ func TestSurfaceChangeAsksJudge(t *testing.T) {
 	if st.State != "finished" || st.Permissions.Allowed != 1 || st.Permissions.Denied != 1 || st.Permissions.Asked != 1 ||
 		st.Permissions.AskedCost != "$0.0100" {
 		t.Fatalf("status %+v\n%s", st, out.String())
+	}
+}
+
+// The runner's rules and the user's instructions go in agy's system prompt
+// when agy offers it, and before the task when it does not.
+func TestInstructionsPlacement(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_AGENT", "1")
+	for _, sys := range []bool{true, false} {
+		rec := t.TempDir()
+		t.Setenv("FAKE_RECORD", rec)
+		t.Setenv("FAKE_SYSPROMPT", map[bool]string{true: "1", false: "0"}[sys])
+		c := config.Default()
+		c.AgyExe = exe
+		c.JobsDir = t.TempDir()
+		c.Finish()
+		var out bytes.Buffer
+		j, err := job.Create(c.JobsDir, "instr", &out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = runner.Run(context.Background(), runner.Options{Cfg: c, Folder: t.TempDir(), Task: "the task",
+			Instructions: "never edit gen/", Job: j, Asker: ask.Deny{}})
+		j.Close()
+		if err != nil {
+			t.Fatalf("run: %v\n%s", err, out.String())
+		}
+		newParams, _ := os.ReadFile(filepath.Join(rec, "session-new.json"))
+		prompt, _ := os.ReadFile(filepath.Join(rec, "prompt1.txt"))
+		var np struct {
+			Meta struct {
+				Antigravity struct {
+					SystemPrompt struct{ Append string } `json:"systemPrompt"`
+				} `json:"antigravity"`
+			} `json:"_meta"`
+		}
+		json.Unmarshal(newParams, &np)
+		appended := np.Meta.Antigravity.SystemPrompt.Append
+		if sys {
+			if !strings.HasPrefix(appended, "[gemini-runner]") || !strings.Contains(appended, "never edit gen/") {
+				t.Errorf("system prompt append = %q", appended)
+			}
+			if string(prompt) != "the task" {
+				t.Errorf("task prompt = %q, want the task alone", prompt)
+			}
+		} else {
+			if appended != "" {
+				t.Errorf("append sent to an agent that does not offer it: %q", appended)
+			}
+			if !strings.HasPrefix(string(prompt), "[gemini-runner]") || !strings.Contains(string(prompt), "never edit gen/") ||
+				!strings.HasSuffix(string(prompt), "Task:\nthe task") {
+				t.Errorf("task prompt = %q", prompt)
+			}
+		}
 	}
 }

@@ -22,8 +22,10 @@ What happens:
    allowed; see [agy's own config](#agys-own-config) for the exceptions). Before it starts, `run`
    checks `--review`, `--effort`, `--mode`, `--ask` and `--surface`; a bad value exits 2 and no job
    folder is made.
-2. It sends the task with a short preamble: commands are checked, a refused command ends its turn,
-   no commits or branch changes, read files with its own file tools, finish with a report.
+2. It gives Gemini the runner's rules (commands are checked, a refused command ends its turn, no
+   commits or branch changes, read files with its own file tools, finish with a report) and your
+   `instructions`, in agy's system prompt when agy offers that (agy 1.5 does) and before the task
+   otherwise, then sends the task.
 3. Every shell command Gemini wants to run comes to the runner first (see [The rules](#the-rules)).
 4. Messages you send with `gemini-runner say` are passed to Gemini straight away and steer the turn
    it is on.
@@ -163,6 +165,7 @@ gemini-runner check --folder path/to/project --ask "go run ."   # also ask the j
 |---|---|---|
 | `--folder DIR` | current folder | the project Gemini works in |
 | `--task TEXT` / `--task-file FILE` | | one of them is required |
+| `--instructions-file FILE` | `instructionsFile` | standing rules added to Gemini's system prompt (see `instructions` under [Config file](#config-file)) |
 | `--name NAME` | from the task | used in the job folder name |
 | `--model` | `gemini-4-neon` | any model your `agy` offers, e.g. `gemini-4-carbon`, `gemini-4-hydrogen` |
 | `--effort` | `medium` | `low`, `medium`, `high`, `xhigh`, `max`. `low` is enough for small, clear fixes |
@@ -249,6 +252,7 @@ up to date automatically unless you override `rules`). See
 | `review.via`, `review.model`, `review.effort`, `review.timeoutMinutes` | `claude`, `opus`, `medium`, `15` |
 | `extraSafe`, `extraDeny` | `[]` — regexes added on top of the built-in lists (e.g. `["make (test\|build)"]`) |
 | `rules.safe`, `rules.deny`, `rules.askIf` | the built-in lists; setting these **replaces** them, so prefer `extraSafe`/`extraDeny` |
+| `instructions`, `instructionsFile` | none. Your standing rules for Gemini (e.g. "never edit files under `gen/`"), added to its system prompt after the runner's own rules; the file is read at job start, a relative path is from the config file's folder; 32 KB at most |
 | `rules.agentConfigEdits` | `deny`; `ask` sends writes to agy's own config to the judge instead (see [agy's own config](#agys-own-config)) |
 
 ## The job folder

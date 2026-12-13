@@ -124,6 +124,7 @@ func cmdRun(args []string) (int, error) {
 	folder := fs.String("folder", "", "project folder Gemini works in (default: current folder)")
 	task := fs.String("task", "", "the task text")
 	taskFile := fs.String("task-file", "", "read the task from this file")
+	instrFile := fs.String("instructions-file", "", "standing rules for Gemini's system prompt (replaces instructionsFile from the config)")
 	name := fs.String("name", "", "short job name (default: from the task)")
 	model := fs.String("model", "", "model: gemini-4-neon, gemini-4-carbon, gemini-4-hydrogen, ...")
 	effort := fs.String("effort", "", "thinking level: low, medium, high, xhigh, max")
@@ -192,6 +193,13 @@ func cmdRun(args []string) (int, error) {
 	if strings.TrimSpace(text) == "" {
 		return 2, fmt.Errorf("give the task with --task or --task-file")
 	}
+	if *instrFile != "" {
+		c.InstructionsFile = *instrFile
+	}
+	instr, err := c.ReadInstructions()
+	if err != nil {
+		return 2, err
+	}
 	dir := *folder
 	if dir == "" {
 		dir, _ = os.Getwd()
@@ -244,7 +252,7 @@ func cmdRun(args []string) (int, error) {
 			j.Say("WARNING agy hooks in the project run their commands without asking the runner: %s", strings.Join(h, ", "))
 		}
 	}
-	st, runErr := runner.Run(ctx, runner.Options{Cfg: c, Folder: dir, AddDirs: addDirs, Task: text, Job: j, Asker: asker,
+	st, runErr := runner.Run(ctx, runner.Options{Cfg: c, Folder: dir, AddDirs: addDirs, Task: text, Instructions: instr, Job: j, Asker: asker,
 		Guard: w.tampered, RepoCheck: w.repoCheck, Surface: w.surface, Version: versionString()})
 	finish(c, j, dir, text, base, &st, runErr)
 	if runErr != nil {

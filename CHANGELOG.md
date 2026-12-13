@@ -4,6 +4,17 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## [Unreleased]
 
+### Added
+
+- `instructions` and `instructionsFile` settings, and `--instructions-file`: your standing rules for
+  Gemini, added to its system prompt after the runner's own.
+
+### Changed
+
+- The runner's rules go in agy's system prompt (`_meta.antigravity.systemPrompt.append` on
+  `session/new`) when agy offers it, so the task prompt is the task alone. Older agents get them
+  before the task as before.
+
 ## [0.3.1] - 2026-12-13
 
 0.3.0 was tagged but its release was not built: its tests failed on the Windows and macOS runners.

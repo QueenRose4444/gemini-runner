@@ -29,8 +29,11 @@ type Options struct {
 	Folder  string
 	AddDirs []string
 	Task    string
-	Job     *job.Job
-	Asker   ask.Asker
+	// Instructions are the user's standing rules, added after the
+	// Preamble in Gemini's system prompt.
+	Instructions string
+	Job          *job.Job
+	Asker        ask.Asker
 	// Guard lists repository files (git config, hooks) changed since the
 	// start; when it reports any, every request is denied and the job stops.
 	// It runs on every request and after every finished tool call.
@@ -52,11 +55,18 @@ const maxSurfaceDiff = 8000
 // arrives mid-turn or as a turn ends.
 const messagePrefix = "Message from the user or the orchestrating chat:\n"
 
-// Preamble goes before the task so Gemini knows how refusals work.
-const Preamble = `[gemini-runner] You are working unattended. Every shell command you run is checked first: plain build and test commands (go, cargo, npm test/run, pytest, read-only git) run at once, others are reviewed, which is slower, and a refused command ends your turn; you will then get a message saying why and what to do instead. Do not commit, push, stash, reset or switch branches: Claude reviews and commits your work afterwards. Read, search and list files with your own file tools (view_file, grep_search, list_dir), not shell commands. Stay inside the project folder. When you are finished, end with a short report: what you changed (files), what you ran and its result, and anything left undone.
+// Preamble tells Gemini how the runner works. It goes in agy's system
+// prompt when agy offers that (_meta.antigravity.systemPrompt.append),
+// otherwise before the task.
+const Preamble = `[gemini-runner] You are working unattended. Every shell command you run is checked first: plain build and test commands (go, cargo, npm test/run, pytest, read-only git) run at once, others are reviewed, which is slower, and a refused command ends your turn; you will then get a message saying why and what to do instead. Do not commit, push, stash, reset or switch branches: Claude reviews and commits your work afterwards. Read, search and list files with your own file tools (view_file, grep_search, list_dir), not shell commands. Stay inside the project folder. When you are finished, end with a short report: what you changed (files), what you ran and its result, and anything left undone.`
 
-Task:
-`
+// systemText is the Preamble and the user's instructions.
+func (r *run) systemText() string {
+	if s := strings.TrimSpace(r.o.Instructions); s != "" {
+		return Preamble + "\n\nStanding instructions from the user:\n" + s
+	}
+	return Preamble
+}
 
 type promptResult struct {
 	seq   int
@@ -182,7 +192,16 @@ func (r *run) main(ctx context.Context) error {
 	setup, scancel := context.WithTimeout(jobCtx, 2*time.Minute)
 	defer scancel()
 	var init struct {
-		AgentInfo struct{ Name, Version string } `json:"agentInfo"`
+		AgentInfo         struct{ Name, Version string } `json:"agentInfo"`
+		AgentCapabilities struct {
+			Meta struct {
+				Antigravity struct {
+					SystemPrompt struct {
+						Append bool `json:"append"`
+					} `json:"systemPrompt"`
+				} `json:"antigravity"`
+			} `json:"_meta"`
+		} `json:"agentCapabilities"`
 	}
 	if err := client.Call(setup, "initialize", map[string]any{
 		"protocolVersion":    1,
@@ -194,7 +213,12 @@ func (r *run) main(ctx context.Context) error {
 	var sess struct {
 		SessionID string `json:"sessionId"`
 	}
-	if err := client.Call(setup, "session/new", map[string]any{"cwd": r.o.Folder, "mcpServers": []any{}}, &sess); err != nil {
+	newParams := map[string]any{"cwd": r.o.Folder, "mcpServers": []any{}}
+	inSystem := init.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append
+	if inSystem {
+		newParams["_meta"] = map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": r.systemText()}}}
+	}
+	if err := client.Call(setup, "session/new", newParams, &sess); err != nil {
 		return fmt.Errorf("session/new: %w", err)
 	}
 	r.mu.Lock()
@@ -216,9 +240,14 @@ func (r *run) main(ctx context.Context) error {
 	r.j.Update(func(s *job.Status) { s.State = "running"; s.SessionID = r.sid })
 	r.j.Say("session %s · %s %s · mode %s · ask via %s", r.sid, c.Model, c.Effort, c.Mode, c.Ask.Via)
 	r.j.Event("session", map[string]any{"sessionId": r.sid, "agent": init.AgentInfo.Name + " " + init.AgentInfo.Version,
-		"model": c.Model, "effort": c.Effort, "mode": c.Mode})
+		"model": c.Model, "effort": c.Effort, "mode": c.Mode, "rulesInSystemPrompt": inSystem,
+		"instructions": len(r.o.Instructions)})
 
-	r.sendPrompt("task", Preamble+r.o.Task)
+	if inSystem {
+		r.sendPrompt("task", r.o.Task)
+	} else {
+		r.sendPrompt("task", r.systemText()+"\n\nTask:\n"+r.o.Task)
+	}
 
 	inbox := time.NewTicker(500 * time.Millisecond)
 	defer inbox.Stop()
