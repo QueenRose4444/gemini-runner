@@ -140,4 +140,16 @@ func TestInsideTilde(t *testing.T) {
 			t.Errorf("Inside(%q) = %v, want %v", path, got, want)
 		}
 	}
+	for line, want := range map[string]policy.Verdict{
+		"go test " + root:       policy.Allow,
+		"go test ./...":         policy.Allow,
+		"go test ~":             policy.Ask,
+		"go test ~/x":           policy.Ask,
+		"go test ./GIT~1/hooks": policy.Ask,
+		"go vet -C=~/x ./...":   policy.Ask,
+	} {
+		if got := p.Command(line).Verdict; got != want {
+			t.Errorf("Command(%q) = %v, want %v", line, got, want)
+		}
+	}
 }

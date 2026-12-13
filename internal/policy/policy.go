@@ -295,6 +295,10 @@ func plainChar(c byte) bool {
 	return strings.IndexByte(" \t_-./:=+*;|&", c) >= 0
 }
 
+func isAlnum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
 // notPlain returns why s (harmless redirects already removed) is not plain,
 // or "".
 func notPlain(s string) string {
@@ -305,6 +309,11 @@ func notPlain(s string) string {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
+		// a ~ inside a word is a Windows short name (RUNNER~1); at the start
+		// of a word it is home. Paths with one are checked again in resolve.
+		if c == '~' && i > 0 && isAlnum(s[i-1]) {
+			continue
+		}
 		if !plainChar(c) {
 			switch c {
 			case '>', '<':
