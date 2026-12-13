@@ -116,3 +116,28 @@ func TestRunsCode(t *testing.T) {
 		}
 	}
 }
+
+// A ~ inside the root's own spelling (a Windows short name such as
+// RUNNER~1) is fine; a ~ below the root could be a short name for .git or
+// agy config, and a leading ~ is home.
+func TestInsideTilde(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "RUN~1")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.New(config.Default().Rules, []string{root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		filepath.Join(root, "x.txt"): true,
+		"x.txt":                      true,
+		"GIT~1/hooks/pre-commit":     false,
+		"sub/AGENTS~1.MD":            false,
+		"~/x":                        false,
+	} {
+		if got := p.Inside(path); got != want {
+			t.Errorf("Inside(%q) = %v, want %v", path, got, want)
+		}
+	}
+}

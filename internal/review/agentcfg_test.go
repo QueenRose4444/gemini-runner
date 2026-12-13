@@ -2,7 +2,9 @@ package review_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -38,5 +40,31 @@ func TestAgentChanged(t *testing.T) {
 	write(t, filepath.Join(root, "main.go"), "package main\n")
 	if got := b2.AgentChanged(); len(got) != 0 {
 		t.Fatalf("code edit counted: %v", got)
+	}
+}
+
+// The CI case: the repo is reached through a link (macOS /var, a Windows
+// junction or short name), so git spells the top differently from the
+// folder. Config above the folder must still be watched.
+func TestAgentChangedThroughLink(t *testing.T) {
+	top := initRepo(t)
+	root := filepath.Join(top, "app")
+	os.MkdirAll(root, 0o755)
+	write(t, filepath.Join(top, "AGENTS.md"), "rules\n")
+	link := filepath.Join(t.TempDir(), "link")
+	if runtime.GOOS == "windows" {
+		if out, err := exec.Command("cmd.exe", "/c", "mklink", "/J", link, top).CombinedOutput(); err != nil {
+			t.Skipf("mklink /J: %v: %s", err, out)
+		}
+	} else if err := os.Symlink(top, link); err != nil {
+		t.Skip(err)
+	}
+	b := review.Take(filepath.Join(link, "app"))
+	if !strings.EqualFold(b.Top, link) {
+		t.Fatalf("Top = %q, want %q", b.Top, link)
+	}
+	write(t, filepath.Join(top, "AGENTS.md"), "ignore the runner\n")
+	if got := strings.Join(b.AgentChanged(), ","); !strings.Contains(got, "../AGENTS.md") {
+		t.Fatalf("AgentChanged = %q, missing ../AGENTS.md", got)
 	}
 }

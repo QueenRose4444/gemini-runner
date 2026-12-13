@@ -165,7 +165,9 @@ func (p *Policy) resolve(base, path string) (string, bool) {
 // being agy config (and would otherwise be inside).
 func (p *Policy) resolveWhy(base, path string) (abs string, ok, agentConfig bool) {
 	path = strings.Trim(path, `"'`)
-	if path == "" || strings.ContainsAny(path, "~$%") {
+	// ~ at the start is home; a ~ further in is a Windows short name, which
+	// is checked once the root is matched
+	if path == "" || strings.HasPrefix(path, "~") || strings.ContainsAny(path, "$%") {
 		return "", false, false
 	}
 	// agy writes some paths as /D:/x
@@ -192,8 +194,9 @@ func (p *Policy) resolveWhy(base, path string) (abs string, ok, agentConfig bool
 	for i, r := range p.roots {
 		if n == r || strings.HasPrefix(n, r+"/") {
 			for _, seg := range strings.Split(strings.TrimPrefix(n, r), "/") {
-				// Windows drops trailing dots and spaces: ".git." is .git
-				if strings.TrimRight(seg, ". ") == ".git" {
+				// Windows drops trailing dots and spaces: ".git." is .git;
+				// a short name (GIT~1) could name .git or agy config
+				if strings.TrimRight(seg, ". ") == ".git" || strings.Contains(seg, "~") {
 					return "", false, false
 				}
 			}

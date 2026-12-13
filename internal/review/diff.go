@@ -87,10 +87,17 @@ func Take(dir string) Baseline {
 		return b
 	}
 	b.Top = filepath.Clean(strings.TrimSpace(top))
-	// git prints the top with links resolved (macOS: /var is /private/var);
-	// spell it the way Root is spelt so folders compare as text
-	if rel := relTo(realPath(b.Root), realPath(b.Top)); rel != "" {
-		b.Top = filepath.Join(b.Root, rel)
+	// git prints the top with links resolved (macOS: /var is /private/var,
+	// Windows: junctions and short names); spell it the way Root is spelt so
+	// folders compare as text
+	for t := b.Root; ; t = filepath.Dir(t) {
+		if samePlace(t, b.Top) {
+			b.Top = t
+			break
+		}
+		if filepath.Dir(t) == t {
+			break
+		}
 	}
 	delete(b.Nested, relTo(b.Root, b.Top))
 	b.AgentFiles = agentFiles(b.Root, b.Top)
@@ -157,7 +164,7 @@ func gitFiles(gitDir string) map[string]string {
 // when it is a file ("gitdir: path"), with a note once it points elsewhere.
 func (b Baseline) repoFiles() map[string]string {
 	m := gitFiles(b.GitDir)
-	if b.CommonDir != "" && !sameDir(realPath(b.CommonDir), realPath(b.GitDir)) {
+	if b.CommonDir != "" && !samePlace(b.CommonDir, b.GitDir) {
 		for k, v := range gitFiles(b.CommonDir) {
 			m["common/"+k] = v
 		}
@@ -174,7 +181,7 @@ func (b Baseline) repoFiles() map[string]string {
 	if !fi.IsDir() {
 		m[".git (file)"] = hashFile(p)
 	}
-	if now := resolveGitDir(b.Top); !sameDir(realPath(now), realPath(b.GitDir)) {
+	if now := resolveGitDir(b.Top); !samePlace(now, b.GitDir) {
 		m["gitdir"] = "points to " + now
 	}
 	return m
@@ -265,6 +272,21 @@ func relTo(root, path string) string {
 		return ""
 	}
 	return rel
+}
+
+// samePlace reports whether a and b name the same folder however each is
+// spelt: links, junctions (which Windows EvalSymlinks does not follow),
+// short names and case.
+func samePlace(a, b string) bool {
+	if sameDir(a, b) {
+		return true
+	}
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	if errA == nil && errB == nil {
+		return os.SameFile(fa, fb)
+	}
+	return sameDir(realPath(a), realPath(b))
 }
 
 func sameDir(a, b string) bool {
