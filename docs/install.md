@@ -165,6 +165,13 @@ gemini-runner setup-claude --project ./my-app  # or for one repo only
 gemini-runner setup-claude --remove            # uninstall the skill
 ```
 
+`--project` needs a folder that exists (a typo is refused with exit 2, rather than creating a stray
+`.claude` folder). If the installed `SKILL.md` is one an earlier release shipped, `setup-claude`
+(and `update`) replaces it with the new one. If you have edited it, the edit is kept: the new text
+is written beside it as `SKILL.md.new`, the command says so, and `setup-claude --force` replaces
+your file (and removes the `.new` copy). Project-level copies are only written by
+`setup-claude --project`; `update` does not refresh them, so re-run that command in each project.
+
 Claude Code discovers the skill automatically (and you can also call it directly with
 `/gemini-runner`). If you want Claude to reach for `gemini-runner` proactively without being asked
 each time, add one line to your `~/.claude/CLAUDE.md`:
@@ -191,6 +198,7 @@ project-specific `extraSafe` / `extraDeny` rules. See [usage.md](usage.md#config
 
 ```sh
 gemini-runner version
+gemini-runner doctor                               # agy, claude, git, config, skill and jobs folder: ok or FAIL with a fix line
 gemini-runner check --folder . "go test ./..."     # should print: allow: ...
 gemini-runner check --folder . "git push"          # should print: deny: ...
 ```
@@ -246,18 +254,38 @@ skip), and leaves your `config.json` untouched.
 
 ### Uninstall
 
-1. Optional: remove the Claude Code skill with `gemini-runner setup-claude --remove`.
-2. Delete the program (`%LOCALAPPDATA%\Programs\gemini-runner` on Windows with the installer, or
-   `~/.local/bin/gemini-runner`), and remove its PATH entry if the installer added one.
-3. Job folders live in your user cache folder (`%LOCALAPPDATA%\gemini-runner` on Windows,
-   `~/.cache/gemini-runner` on Linux, `~/Library/Caches/gemini-runner` on macOS) and your config
-   file in your user config folder (`%APPDATA%\gemini-runner`, `~/.config/gemini-runner`,
-   `~/Library/Application Support/gemini-runner`); delete those too if you want.
+```sh
+gemini-runner uninstall --dry-run   # print what it would do and change nothing
+gemini-runner uninstall             # do it
+gemini-runner uninstall --purge     # also remove your config file and the jobs folder
+gemini-runner uninstall --project ./my-app   # also remove that project's copy of the skill
+```
+
+It prints each thing it does, and by default removes:
+
+- the Claude Code skill in `~/.claude/skills/gemini-runner` (and the `.new` copy `setup-claude`
+  may have left); with `--project DIR`, the one in `DIR/.claude/skills/gemini-runner` too (the
+  folder must exist);
+- on Windows, the entry `%LOCALAPPDATA%\Programs\gemini-runner` that `install.ps1` adds to your
+  user PATH. It changes only that entry; every other entry stays as it was, and the PATH value keeps
+  its registry type. Open a new terminal to see the change;
+- the program itself. On macOS and Linux the file is deleted. Windows does not delete a program that
+  is running, so `gemini-runner.exe` is renamed to `gemini-runner.exe.old` in the same folder; delete
+  that file (and the folder, if empty) yourself afterwards.
+
+With `--purge` it also removes your config file and the jobs folder (every job in it). Without
+`--purge` it keeps both. A jobs folder you moved with `jobsDir` is never deleted: uninstall says so
+and leaves it. If you added a line about gemini-runner to a `CLAUDE.md`, remove that by hand.
+
+A program installed with `go install` is uninstalled the same way (it is deleted from your Go bin
+folder); `uninstall` never touches PATH entries other than the installer's.
 
 ## Troubleshooting
 
 | Problem | Fix |
 |---|---|
+| Not sure what is wrong | run `gemini-runner doctor`: it checks agy, claude, git, your config file, the skill and the jobs folder, and prints a fix for each failure |
+| `config: unknown key "…"` on stderr | a key in your config file is spelled wrongly or does not exist; the job still runs without it. Compare with `gemini-runner config schema` |
 | `gemini-runner` is not recognised | open a new terminal; check the install folder is on your PATH |
 | `END failed (start agy: … not found …)` | install the Antigravity CLI, or set `agyExe` in your config file to the full path of `agy` |
 | `REVIEW failed: …` or judge errors in `report.md` | check `claude --version` works and that `claude` is signed in; update Claude Code; or set `ask.claudeExe` in your config file |

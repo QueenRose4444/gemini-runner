@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/QueenRose4444/gemini-runner/internal/config"
@@ -19,8 +20,8 @@ import (
 //go:embed config.example.json
 var suggestedConfig []byte
 
-//go:embed skills/gemini-runner/SKILL.md
-var claudeSkill []byte
+//go:embed config.schema.json
+var configSchema []byte
 
 // cmdUpdate exits 10 for "update --check" when an update is available.
 func cmdUpdate(args []string) (int, error) {
@@ -48,6 +49,9 @@ func cmdUpdate(args []string) (int, error) {
 				cmd := exec.Command(res.ExePath, "setup-claude", "--quiet")
 				if out, err := cmd.CombinedOutput(); err != nil {
 					fmt.Fprintf(os.Stderr, "warning: could not refresh Claude Code skill: %v (%s)\n", err, out)
+				} else if msg := strings.TrimSpace(string(out)); msg != "" {
+					// setup-claude --quiet only speaks when it kept an edited skill
+					fmt.Println(msg)
 				} else {
 					fmt.Printf("Refreshed Claude Code skill (%s)\n", p)
 				}
@@ -113,6 +117,9 @@ func cmdConfig(args []string) error {
 		fmt.Printf("Wrote suggested config to %s\n", p)
 		fmt.Println("Edit it freely to change models, effort, timeouts, or add extraSafe/extraDeny rules.")
 		return nil
+	case "schema":
+		os.Stdout.Write(configSchema)
+		return nil
 	case "show":
 		fs := flag.NewFlagSet("config show", flag.ExitOnError)
 		cfgPath := fs.String("config", "", "config file")
@@ -140,56 +147,6 @@ func configUsage() {
   gemini-runner config path               print the default config file path
   gemini-runner config init [--force]     write a suggested config.json to customize
   gemini-runner config show [--config F]  print the effective merged config as JSON
+  gemini-runner config schema             print the JSON Schema for config.json (for editors)
 `)
-}
-
-func claudeSkillPath(projectDir string) (string, error) {
-	if projectDir != "" {
-		abs, err := filepath.Abs(projectDir)
-		if err != nil {
-			return "", err
-		}
-		return filepath.Join(abs, ".claude", "skills", "gemini-runner", "SKILL.md"), nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".claude", "skills", "gemini-runner", "SKILL.md"), nil
-}
-
-func cmdSetupClaude(args []string) error {
-	fs := flag.NewFlagSet("setup-claude", flag.ExitOnError)
-	project := fs.String("project", "", "install into <dir>/.claude/skills instead of ~/.claude/skills")
-	remove := fs.Bool("remove", false, "remove the installed Claude Code skill")
-	quiet := fs.Bool("quiet", false, "minimal output")
-	fs.Parse(args)
-
-	p, err := claudeSkillPath(*project)
-	if err != nil {
-		return err
-	}
-	if *remove {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		_ = os.Remove(filepath.Dir(p)) // only succeeds if empty
-		if !*quiet {
-			fmt.Printf("Removed Claude Code skill (%s)\n", p)
-		}
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(p, claudeSkill, 0o644); err != nil {
-		return err
-	}
-	if !*quiet {
-		fmt.Printf("Installed Claude Code skill to %s\n", p)
-		fmt.Println("Claude Code picks it up automatically (or invoke it with /gemini-runner).")
-		fmt.Println("Optional: add a line to your CLAUDE.md if you want Claude to reach for it proactively:")
-		fmt.Println(`  For well-defined coding tasks, delegate to Gemini via the gemini-runner skill and review before committing.`)
-	}
-	return nil
 }

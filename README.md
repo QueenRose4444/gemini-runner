@@ -81,8 +81,10 @@ Without Claude it still works: `--ask gemini` lets the Gemini judge decide alone
 | `resume --job ID "next task"` | continue an ended job's session, with Gemini's context kept |
 | `jobs`, `status`, `stop` | list jobs, summarise one, end one |
 | `check --folder DIR "command"` | show what the rules would do with a command |
-| `config init`, `config path` | write or find your config file |
+| `config init`, `config path`, `config schema` | write or find your config file; print its JSON Schema |
 | `setup-claude`, `update` | install the Claude Code skill; update to the latest release |
+| `doctor` | check that agy, claude, git, your config, the skill and the jobs folder are in order |
+| `uninstall` | remove the skill, the installer's PATH entry and the program (`--purge`: config and jobs too; `--dry-run` first) |
 
 A task file is plain text or markdown: the same kind of prompt you would give a coding subagent.
 Every flag and setting, MCP servers, your own standing instructions, the job folder, and using it

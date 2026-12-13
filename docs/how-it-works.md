@@ -56,7 +56,7 @@ files with its own tools instead. Every one of those bypasses is a test case in
 The safe list can only judge what Gemini *types*. Gemini writes project files (the runner allows
 edits inside the project), and the safe-listed tools then run those files: a `package.json` script, a
 `conftest.py`, a `.cargo/config.toml` runner, a `go.mod` toolchain line, a `build.rs`. Both external
-reviews (December 2026) found this; the deny list's command-line flag blocks (`pytest -p`,
+reviews found this; the deny list's command-line flag blocks (`pytest -p`,
 `cargo --config`, `go -toolexec`) all have file-based equivalents.
 
 What the runner does about it:
@@ -69,7 +69,7 @@ What the runner does about it:
   with the diff of those files, and a command that was going to the judge anyway carries the diff
   too. Each changed file gets a fair share of the diff. An approval is remembered for the same
   command and the same set of changes. Dependency folders (`node_modules`, `target`, `.venv`, …)
-  are not searched, so a command that runs in or names one is asked. Measured in December 2026: the check takes about 25 ms per command on a
+  are not searched, so a command that runs in or names one is asked. Measured: the check takes about 25 ms per command on a
   medium Go project and under 1 ms on a small one; the start-of-job scan takes 30 ms to 3.3 s.
 - **Untrusted text is fenced.** The command, Gemini's own description, its recent tool titles and
   the diff go to the judge between `<<<AGENT-TEXT` / `AGENT-TEXT>>>` markers, and the judge is told

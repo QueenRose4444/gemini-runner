@@ -1,4 +1,5 @@
 {
+  "$schema": "https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/config.schema.json",
   "model": "gemini-4-neon",
   "effort": "medium",
   "mode": "default",

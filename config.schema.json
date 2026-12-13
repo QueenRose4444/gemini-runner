@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/config.schema.json",
+  "title": "gemini-runner config",
+  "description": "Settings for gemini-runner. Every key is optional; a key you leave out keeps its built-in default.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "The address of this schema. Editors read it; gemini-runner ignores it."
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How a finished job is reviewed.",
+      "properties": {
+        "via": {
+          "enum": ["claude", "chat", "none"],
+          "description": "claude: a read-only claude -p review is written to review.md. chat: no review; the calling chat reviews diff.patch and report.md. none: no review."
+        },
+        "model": { "type": "string", "description": "The Claude model for the review." },
+        "effort": { "type": "string", "description": "The Claude effort for the review." },
+        "timeoutMinutes": { "type": "integer", "description": "How long the review may take, in minutes." }
+      }
+    },
+    "agyExe": {
+      "type": "string",
+      "description": "The agy program. Empty means agy on PATH (on Windows the Antigravity CLI folder in your local app data first)."
+    },
+    "model": { "type": "string", "description": "The Gemini model for jobs." },
+    "effort": {
+      "enum": ["low", "medium", "high", "xhigh", "max"],
+      "description": "The Gemini effort for jobs."
+    },
+    "mode": {
+      "enum": ["accept-edits", "default", "plan"],
+      "description": "agy's permission mode. accept-edits: workspace writes are not checked by the runner. default: every edit is checked. plan: agy's plan mode."
+    },
+    "jobsDir": {
+      "type": "string",
+      "description": "Where job folders are written. Empty means a gemini-runner/jobs folder in your user cache folder."
+    },
+    "jobTimeoutMinutes": { "type": "integer", "description": "How long a job (or one turn of a --keep-open job) may run, in minutes." },
+    "keepOpen": {
+      "type": "boolean",
+      "description": "After the first task the job waits for more tasks (task, review, done) until idleMinutes pass."
+    },
+    "idleMinutes": { "type": "integer", "description": "How long a keep-open job may sit idle before it ends, in minutes." },
+    "maxDenies": { "type": "integer", "description": "The job is stopped after more than this many refused actions." },
+    "maxRedirects": {
+      "type": "integer",
+      "description": "How many \"do this instead\" answers from the judge are allowed. They do not count toward maxDenies."
+    },
+    "surfaceCheck": {
+      "enum": ["config", "tests", "off"],
+      "description": "Once build, test or tool config files changed during a job, safe-listed commands go to the judge with the diff. config: build scripts, package scripts and tool config. tests: config plus test files. off: no check."
+    },
+    "ask": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How questions about commands outside the safe list are answered.",
+      "properties": {
+        "via": {
+          "enum": ["gemini-then-claude", "claude", "gemini", "file", "deny"],
+          "description": "gemini-then-claude: a Gemini judge may allow; what it denies or is unsure about goes to Claude. claude: a claude -p call. gemini: the Gemini judge alone (unsure counts as deny). file: write a question file and wait for gemini-runner answer. deny: refuse all."
+        },
+        "model": { "type": "string", "description": "The Claude model that answers." },
+        "effort": { "type": "string", "description": "The Claude effort for answers." },
+        "timeoutSeconds": {
+          "type": "integer",
+          "description": "How long to wait for an answer, in seconds. Without it, 90 (1800 when via is file)."
+        },
+        "claudeExe": { "type": "string", "description": "The claude program to run for the Claude judge." },
+        "gemini": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The Gemini judge: a one-shot agy -p call in plan mode.",
+          "properties": {
+            "model": { "type": "string", "description": "The Gemini model of the judge." },
+            "effort": { "type": "string", "description": "The Gemini effort of the judge." }
+          }
+        }
+      }
+    },
+    "rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The command rules. Setting safe, deny or askIf replaces the built-in list, so prefer extraSafe and extraDeny.",
+      "properties": {
+        "safe": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Regular expressions that must match a whole command segment (case-insensitive) for it to be allowed without asking."
+        },
+        "deny": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Regular expressions matched anywhere in the command line (case-insensitive). A match is always refused."
+        },
+        "askIf": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Regular expressions that make a safe-listed segment asked instead of allowed."
+        },
+        "agentConfigEdits": {
+          "enum": ["deny", "ask"],
+          "description": "What happens to a write to agy's own config in the project. deny (the default) or ask (the judge decides)."
+        }
+      }
+    },
+    "extraSafe": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Regular expressions added to the safe list, so you can extend the built-in list instead of replacing it."
+    },
+    "extraDeny": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Regular expressions added to the deny list."
+    },
+    "instructions": {
+      "type": "string",
+      "description": "Standing rules added to Gemini's system prompt after the runner's own."
+    },
+    "instructionsFile": {
+      "type": "string",
+      "description": "A file of standing rules, read at job start and added after instructions. A relative path is from the config file's folder. instructions and this file together may be 32 KB at most."
+    },
+    "mcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "MCP servers for Gemini, and which of their tools may be called. A value may name an environment variable as $env:NAME; it is read at job start and never written to the job folder.",
+      "properties": {
+        "servers": {
+          "type": "array",
+          "description": "The servers given to the session.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "description": "The server's name, 1 to 40 letters, digits, - or _." },
+              "type": {
+                "enum": ["", "stdio", "http"],
+                "description": "stdio (or empty): a local command. http: a Streamable HTTP endpoint."
+              },
+              "command": { "type": "string", "description": "The program to run (stdio servers)." },
+              "args": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "The program's arguments (stdio servers)."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": { "type": "string" },
+                "description": "Environment variables for the program (stdio servers)."
+              },
+              "url": { "type": "string", "description": "The endpoint (http servers)." },
+              "headers": {
+                "type": "object",
+                "additionalProperties": { "type": "string" },
+                "description": "Request headers (http servers)."
+              }
+            }
+          }
+        },
+        "allow": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Regular expressions matched against the whole server/tool name. A match is allowed."
+        },
+        "deny": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Regular expressions matched against the whole server/tool name. A match is refused, and deny wins over allow."
+        }
+      }
+    }
+  }
+}

@@ -13,8 +13,10 @@
 //	gemini-runner answer       [--job ...] --id q001 --decision allow|deny|instead [--reason R] [--instead TEXT]
 //	gemini-runner status       [--job ...] [--json]
 //	gemini-runner check        [--folder DIR] [--] "command line"
-//	gemini-runner config       path|init|show
-//	gemini-runner setup-claude [--project DIR] [--remove]
+//	gemini-runner config       path|init|show|schema
+//	gemini-runner setup-claude [--project DIR] [--remove] [--force]
+//	gemini-runner doctor       [--config FILE]
+//	gemini-runner uninstall    [--project DIR] [--purge] [--dry-run]
 //	gemini-runner update       [--check] [--force] [--version TAG]
 //	gemini-runner version
 package main
@@ -96,6 +98,10 @@ func dispatch(args []string) int {
 		err = cmdConfig(rest)
 	case "setup-claude":
 		err = cmdSetupClaude(rest)
+	case "doctor":
+		code, err = cmdDoctor(rest)
+	case "uninstall":
+		err = cmdUninstall(rest)
 	case "update", "self-update":
 		code, err = cmdUpdate(rest)
 	default:
@@ -125,10 +131,15 @@ func versionString() string {
 	return "dev"
 }
 
+// loadConfig reads the config file. A key no setting reads is a warning on
+// stderr, never an error: the job goes on with the settings that are known.
 func loadConfig(path string) (config.Config, error) {
-	c, err := config.Load(path)
+	c, warnings, err := config.LoadChecked(path)
 	if err != nil {
 		return c, fmt.Errorf("config: %w", err)
+	}
+	for _, w := range warnings {
+		fmt.Fprintf(os.Stderr, "config: %s\n", w)
 	}
 	return c, nil
 }

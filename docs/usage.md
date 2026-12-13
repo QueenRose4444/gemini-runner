@@ -279,6 +279,7 @@ create and edit freely — updates never overwrite it:
 gemini-runner config path   # show where config.json lives
 gemini-runner config init   # write the suggested starter config (won't overwrite an existing one)
 gemini-runner config show   # print the active merged config
+gemini-runner config schema # print the JSON Schema for the file (config.schema.json)
 ```
 
 The runner reads the file from your user config folder if it exists, or from `--config FILE`:
@@ -293,8 +294,17 @@ Any key you leave out keeps its built-in default (including the built-in securit
 up to date automatically unless you override `rules`). See
 [config.example.json](../config.example.json):
 
+A key that no setting reads (a typo such as `extraSafes`) is not an error: the runner prints one
+line to stderr for each, for example `config: unknown key "extraSafes"` or
+`config: unknown key "ask.gemini.modle"` (nested keys are written with their path), and carries on
+with the settings it knows. [config.schema.json](../config.schema.json) describes every key and
+its allowed values (JSON Schema draft 2020-12). The starter config names it in `"$schema"`, so an
+editor that understands JSON Schema (VS Code, for one) underlines mistakes and completes names as
+you type; the runner itself ignores `"$schema"`.
+
 | Key | Default |
 |---|---|
+| `$schema` | none; the schema's address, for your editor |
 | `model`, `effort`, `mode` | `gemini-4-neon`, `medium`, `default` |
 | `agyExe` | `agy` on PATH (on Windows, `%LOCALAPPDATA%\agy\bin\agy.exe` first) |
 | `jobsDir` | `<user cache folder>/gemini-runner/jobs` |
@@ -309,6 +319,25 @@ up to date automatically unless you override `rules`). See
 | `instructions`, `instructionsFile` | none. Your standing rules for Gemini (e.g. "never edit files under `gen/`"), added to its system prompt after the runner's own rules; the file is read at job start, a relative path is from the config file's folder; 32 KB at most |
 | `mcp.servers`, `mcp.allow`, `mcp.deny` | none; see [MCP servers](#mcp-servers) |
 | `rules.agentConfigEdits` | `deny`; `ask` sends writes to agy's own config to the judge instead (see [agy's own config](#agys-own-config)) |
+
+## Checking your setup
+
+```sh
+gemini-runner doctor [--config FILE]
+```
+
+`doctor` changes nothing and prints one line for each check, then a `fix:` line under each one that
+did not pass. It exits `0` when no check failed and `1` otherwise. Each program it runs gets 20
+seconds.
+
+| Check | Passes when |
+|---|---|
+| `config` | the config file parses (unknown keys are listed as warnings; no file is fine) |
+| `agy` | `agyExe` (or `agy` on PATH) is found and `agy --version` runs |
+| `claude` | `ask.claudeExe` (or `claude` on PATH) is found and `claude --version` runs. Only a warning when `ask.via` is `gemini`, `deny` or `file` and `review.via` is not `claude`, since Claude is not used then |
+| `git` | `git` is on PATH |
+| `skill` | `~/.claude/skills/gemini-runner/SKILL.md` is the one this version ships. A skill from an older release fails (run `setup-claude`); one you edited is a warning. Missing or older is also only a warning when Claude is not used |
+| `jobs folder` | a temporary file can be created and deleted in the jobs folder (or, if the first job has not made it yet, in the nearest folder that exists) |
 
 ## MCP servers
 

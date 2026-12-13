@@ -4,6 +4,32 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-13
+
+### Added
+
+- `gemini-runner doctor`: read-only checks with an ok or FAIL line each and a fix line for each
+  failure. It covers agy and claude (found, and `--version` runs), git, the config file (with the
+  unknown-key warnings), the Claude Code skill (present and the same as the bundled one) and a
+  writable jobs folder. Exit 0 when nothing failed, 1 otherwise.
+- Config validation: a key in the config file that no setting reads, at any depth, prints a warning
+  on stderr that names its path (`config: unknown key "ask.gemini.modle"`) and does not stop the
+  job. `config.schema.json` (JSON Schema draft 2020-12) describes every key and allowed value;
+  `gemini-runner config schema` prints it, and `config.example.json` names it in `"$schema"` so
+  editors can check and complete the file.
+- `setup-claude` keeps a `SKILL.md` you have edited: the new text is written as `SKILL.md.new` and
+  `--force` replaces your file. An unedited skill from an earlier release is still replaced, and
+  `--project` must name a folder that exists.
+- `gemini-runner uninstall`: removes the Claude Code skill (and with `--project DIR` the project's),
+  the PATH entry `install.ps1` adds on Windows (only that entry, keeping the registry value type)
+  and the program itself (on Windows it is renamed to `.old`). `--purge` also removes the config
+  file and the jobs folder; `--dry-run` prints what it would do and changes nothing.
+
+### Changed
+
+- CI and release workflows use actions/checkout v7.0.1, actions/setup-go v7.1.0 and
+  actions/attest-build-provenance v4.2.2.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added

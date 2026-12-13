@@ -89,9 +89,11 @@ Commands:
   answer        answer a question in --ask file mode
   status        summary of a job (--json for the raw status.json)
   check         show what the policy does with a command line
-  config        path, init, or show your config file
+  config        path, init, show or schema for your config file
   setup-claude  install or remove the Claude Code skill
+  doctor        check that agy, claude, git, the config and the skill are in order
   update        check for and install the latest release
+  uninstall     remove the skill, the PATH entry and the program (--purge: config and jobs too)
   version       print the version
 
 Examples:
@@ -104,6 +106,7 @@ Exit codes:
                       4 stopped, cancelled or failed  1 runner error  2 usage error
   check               0 allow  10 ask  11 deny  2 empty command or bad folder
   update --check      0 up to date  10 update available
+  doctor              0 every check passed  1 a check failed
   say, stop, task,    0 queued  2 no running job, or several (name one with --job)
   review, done
   any command         2 usage error (bad flag or value, unknown command)  1 other error

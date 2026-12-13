@@ -62,8 +62,14 @@ type Review struct {
 	TimeoutMinutes int    `json:"timeoutMinutes"`
 }
 
+// SchemaURL is where config.schema.json is published. A config file may name
+// it in "$schema" so an editor can check and complete the file.
+const SchemaURL = "https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/config.schema.json"
+
 // Config is every setting the runner reads.
 type Config struct {
+	// Schema is the "$schema" key an editor reads; the runner ignores it.
+	Schema            string `json:"$schema,omitempty"`
 	Review            Review `json:"review"`
 	AgyExe            string `json:"agyExe"`
 	Model             string `json:"model"`
@@ -264,8 +270,17 @@ func DefaultPath() string {
 }
 
 // Load returns the defaults overlaid with the file at path (a missing file at
-// the default path is not an error).
+// the default path is not an error). It ignores the warnings LoadChecked
+// returns.
 func Load(path string) (Config, error) {
+	c, _, err := LoadChecked(path)
+	return c, err
+}
+
+// LoadChecked is Load that also returns a warning for each key in the file
+// that no setting reads (see UnknownKeys). A warning is not an error: the
+// settings that are known are used as usual.
+func LoadChecked(path string) (Config, []string, error) {
 	c := Default()
 	explicit := path != ""
 	if path == "" {
@@ -274,13 +289,14 @@ func Load(path string) (Config, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) && !explicit {
-			return c, nil
+			return c, nil, nil
 		}
-		return c, err
+		return c, nil, err
 	}
 	if err := json.Unmarshal(b, &c); err != nil {
-		return c, err
+		return c, nil, err
 	}
+	warnings := UnknownKeys(b)
 	// a pointer tells "not in the file" from "set to 0"
 	var probe struct {
 		Ask struct {
@@ -293,7 +309,7 @@ func Load(path string) (Config, error) {
 	if c.InstructionsFile != "" && !filepath.IsAbs(c.InstructionsFile) {
 		c.InstructionsFile = filepath.Join(filepath.Dir(path), c.InstructionsFile)
 	}
-	return c, nil
+	return c, warnings, nil
 }
 
 // resolveShim turns an npm .cmd shim into the exe it calls. Go runs a .cmd
