@@ -199,7 +199,7 @@ func Default() Config {
 			Effort:         "low",
 			TimeoutSeconds: DefaultClaudeAskSeconds,
 			ClaudeExe:      "claude",
-			// measured 13 Dec 2026: Hydrogen low allowed 30/30 routine asks
+			// measured: Hydrogen low allowed 30/30 routine asks
 			// from real jobs and denied 20/20 risky ones, about 8.5 s a call
 			Gemini: GeminiJudge{Model: "gemini-4-hydrogen", Effort: "low"},
 		},
