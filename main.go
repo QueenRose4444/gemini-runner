@@ -128,8 +128,9 @@ func cmdRun(args []string) (int, error) {
 	model := fs.String("model", "", "model: gemini-4-neon, gemini-4-carbon, gemini-4-hydrogen, ...")
 	effort := fs.String("effort", "", "thinking level: low, medium, high, xhigh, max")
 	mode := fs.String("mode", "", "agy mode: default (every edit is checked by the runner), accept-edits (workspace writes are NOT checked), plan; auto is refused")
-	askVia := fs.String("ask", "", "who decides commands off the safe list: claude, file, deny")
-	askModel := fs.String("ask-model", "", "Claude model for --ask claude (default sonnet)")
+	askVia := fs.String("ask", "", "who decides commands off the safe list: gemini-then-claude (default), claude, gemini, file, deny")
+	askModel := fs.String("ask-model", "", "Claude judge model (default sonnet)")
+	askGemini := fs.String("ask-gemini-model", "", "Gemini judge model (default gemini-4-hydrogen)")
 	askTimeout := fs.Int("ask-timeout", 0, "seconds to wait for an answer before denying (default 90 for --ask claude, 1800 for --ask file)")
 	jobsDir := fs.String("jobs-dir", "", "where job folders go")
 	timeoutMin := fs.Int("timeout", 0, "job time limit in minutes")
@@ -159,6 +160,7 @@ func cmdRun(args []string) (int, error) {
 	set(&c.Mode, *mode)
 	set(&c.Ask.Via, *askVia)
 	set(&c.Ask.Model, *askModel)
+	set(&c.Ask.Gemini.Model, *askGemini)
 	set(&c.JobsDir, *jobsDir)
 	set(&c.Review.Via, *reviewVia)
 	set(&c.Review.Model, *reviewModel)
@@ -227,15 +229,7 @@ func cmdRun(args []string) (int, error) {
 		j.Say("%s", w)
 	}
 
-	var asker ask.Asker
-	switch c.Ask.Via {
-	case "claude":
-		asker = ask.Claude{Exe: c.Ask.ClaudeExe, Model: c.Ask.Model, Effort: c.Ask.Effort, Dir: j.Dir}
-	case "file":
-		asker = ask.File{JobDir: j.Dir, Notify: func(p string) { j.Say("QUESTION %s", p) }}
-	case "deny":
-		asker = ask.Deny{}
-	}
+	asker := makeAsker(c, j.Dir, func(p string) { j.Say("QUESTION %s", p) })
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -546,15 +540,22 @@ func cmdCheck(args []string) (int, error) {
 	d := p.Command(line)
 	fmt.Printf("%s: %s\n", d.Verdict, d.Reason)
 	if *askToo && d.Verdict == policy.Ask {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(c.Ask.TimeoutSeconds)*time.Second)
+		cc := c
+		if cc.Ask.Via == "file" || cc.Ask.Via == "deny" {
+			cc.Ask.Via = "claude" // check asks a judge, never a person
+			if !cc.Ask.TimeoutSet {
+				cc.Ask.TimeoutSeconds = config.DefaultClaudeAskSeconds
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cc.Ask.TimeoutSeconds)*time.Second)
 		defer cancel()
 		t0 := time.Now()
-		a, err := ask.Claude{Exe: c.Ask.ClaudeExe, Model: c.Ask.Model, Effort: c.Ask.Effort, Dir: os.TempDir()}.Ask(ctx,
+		a, err := makeAsker(cc, os.TempDir(), nil).Ask(ctx,
 			ask.Question{ID: "check", Task: *task, Folder: dir, Kind: "execute", Action: line, Why: d.Reason})
 		if err != nil {
 			return exitError, err
 		}
-		fmt.Printf("claude (%.1fs, %s): %s: %s %s\n", time.Since(t0).Seconds(), a.By, a.Decision, a.Reason, a.Instead)
+		fmt.Printf("%s (%.1fs, %s): %s: %s %s\n", cc.Ask.Via, time.Since(t0).Seconds(), a.By, a.Decision, a.Reason, a.Instead)
 	}
 	return checkExit(d.Verdict), nil
 }
@@ -568,4 +569,24 @@ func checkExit(v policy.Verdict) int {
 		return exitCheckDeny
 	}
 	return exitCheckAsk
+}
+
+// makeAsker builds the judge chosen by ask.via. dir is the judges' working
+// folder; notify is told about question files (ask.via file).
+func makeAsker(c config.Config, dir string, notify func(string)) ask.Asker {
+	claude := ask.Claude{Exe: c.Ask.ClaudeExe, Model: c.Ask.Model, Effort: c.Ask.Effort, Dir: dir}
+	gemini := ask.Gemini{Exe: c.AgyExe, Model: c.Ask.Gemini.Model, Effort: c.Ask.Gemini.Effort, Dir: dir}
+	switch c.Ask.Via {
+	case "gemini-then-claude":
+		// measured: the Gemini judge takes 8 to 20 s; half the wait leaves
+		// Claude the other half
+		return ask.Tiered{First: gemini, Second: claude, FirstShare: 0.5}
+	case "gemini":
+		return ask.Tiered{First: gemini}
+	case "file":
+		return ask.File{JobDir: dir, Notify: notify}
+	case "deny":
+		return ask.Deny{}
+	}
+	return claude
 }

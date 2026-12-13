@@ -123,7 +123,7 @@ dependency already put there from running.
 | `internal/acp` | a minimal JSON-RPC 2.0 client over the agent's stdin/stdout |
 | `internal/runner` | the job loop: session setup, permission requests, inbox, follow-ups after refusals |
 | `internal/policy` | the plain-line check, safe list, deny list, path checks |
-| `internal/ask` | the judge: `claude -p` with a JSON schema, the question-file mode, deny-all |
+| `internal/ask` | the judges: `claude -p` and `agy -p` with a JSON schema, the two-tier judge, the question-file mode, deny-all |
 | `internal/review` | git baseline and diff, the git-file tamper check, the agy config check, nested-repository check, surface check, `report.md`, the Claude review |
 | `internal/text` | cutting text without splitting a character |
 | `internal/job` | the job folder, status, event log, inbox, and finding a running job for `say` and `stop` (runner process alive) |

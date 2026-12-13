@@ -111,7 +111,7 @@ func TestValidateRun(t *testing.T) {
 		{"mode accept-edits", mk(func(c *config.Config) { c.Mode = "accept-edits" }), ""},
 		{"mode bogus", mk(func(c *config.Config) { c.Mode = "yolo" }), `--mode must be accept-edits, default or plan, not "yolo"`},
 		{"mode auto is refused", mk(func(c *config.Config) { c.Mode = "auto" }), "auto mode runs commands and writes without asking the runner"},
-		{"ask bogus", mk(func(c *config.Config) { c.Ask.Via = "ask" }), `--ask must be claude, file or deny, not "ask"`},
+		{"ask bogus", mk(func(c *config.Config) { c.Ask.Via = "ask" }), `--ask must be gemini-then-claude, claude, gemini, file or deny, not "ask"`},
 		{"surface bogus", mk(func(c *config.Config) { c.SurfaceCheck = "all" }), `--surface must be config, tests or off, not "all"`},
 	}
 	for _, c := range cases {

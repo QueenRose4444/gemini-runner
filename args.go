@@ -172,7 +172,7 @@ var (
 	reviewValues = []string{"claude", "chat", "none"}
 	effortValues = []string{"low", "medium", "high", "xhigh", "max"}
 	modeValues   = []string{"accept-edits", "default", "plan"}
-	askValues    = []string{"claude", "file", "deny"}
+	askValues    = []string{"gemini-then-claude", "claude", "gemini", "file", "deny"}
 	surfaceVals  = []string{"config", "tests", "off"}
 )
 

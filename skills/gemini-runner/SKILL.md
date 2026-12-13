@@ -56,8 +56,10 @@ Useful flags (override the user's `config.json` for one job):
 - `--effort low|medium|high|xhigh|max` (`low` is plenty for small, clear fixes)
 - `--safe "<regex>"` — allow an extra project-local build/test command segment for this job (repeatable)
 - `--add-dir "/other/dir"` — extra folder Gemini may read/write (repeatable)
-- `--ask claude|file|deny` — default is `claude` (Sonnet judge); use `file` to answer questions yourself
-  (the answer wait is then 30 minutes; `--ask-timeout SECONDS` changes it)
+- `--ask gemini-then-claude|claude|gemini|file|deny` — default is `gemini-then-claude`: a quick
+  Gemini judge may allow, and anything it would refuse goes to the Claude (Sonnet) judge, which
+  decides. Use `file` to answer questions yourself (the answer wait is then 30 minutes;
+  `--ask-timeout SECONDS` changes it)
 - `--review claude|chat|none` — default is `claude` (`review.md` via Opus); use `chat` if you plan to review `diff.patch` yourself
 - `--mode default|accept-edits|plan` — leave it at `default`: every file write is then checked by the
   runner. `accept-edits` skips that check for the project folder (the runner prints a warning).

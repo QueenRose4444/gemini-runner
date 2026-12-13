@@ -69,10 +69,19 @@ func (g Gemini) Ask(ctx context.Context, q Question) (Answer, error) {
 // the last word on a refusal.
 type Tiered struct {
 	First, Second Asker
+	// FirstShare is the part (0 to 1) of the time left that First may use,
+	// so a slow first judge leaves the second time to answer. 0: no limit.
+	FirstShare float64
 }
 
 func (t Tiered) Ask(ctx context.Context, q Question) (Answer, error) {
-	a, err := t.First.Ask(ctx, q)
+	fctx := ctx
+	if dl, ok := ctx.Deadline(); ok && t.FirstShare > 0 && t.Second != nil {
+		var cancel context.CancelFunc
+		fctx, cancel = context.WithTimeout(ctx, time.Duration(float64(time.Until(dl))*t.FirstShare))
+		defer cancel()
+	}
+	a, err := t.First.Ask(fctx, q)
 	if err == nil && (a.Decision == "allow" || a.Decision == "instead") {
 		return a, nil
 	}

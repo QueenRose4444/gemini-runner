@@ -169,8 +169,9 @@ gemini-runner check --folder path/to/project --ask "go run ."   # also ask the j
 | `--safe REGEX` | | extra safe pattern for this job, matched against a whole command segment, e.g. `--safe "make (test\|build)"` (repeatable) |
 | `--deny REGEX` | | extra deny pattern, matched anywhere in the line (repeatable) |
 | `--add-dir DIR` | | another folder Gemini may use; counts as inside the project (repeatable) |
-| `--ask` | `claude` | `file` (you answer, below) or `deny` (refuse everything off the safe list) |
-| `--ask-model`, `--ask-timeout` | `sonnet`, `90` s (`1800` s with `--ask file`) | the timeout is how long an answer may take before it counts as deny; set it to override either default |
+| `--ask` | `gemini-then-claude` | who decides commands off the safe list; see [The judge](#the-judge) |
+| `--ask-model`, `--ask-gemini-model` | `sonnet`, `gemini-4-hydrogen` | the Claude judge and the Gemini judge |
+| `--ask-timeout` | `90` s (`1800` s with `--ask file`) | how long an answer may take before it counts as deny; set it to override either default |
 | `--review` | `claude` | `chat` (no review; prints a reminder to review `diff.patch` yourself when files changed) or `none` |
 | `--review-model` | `opus` | |
 | `--surface` | `config` | after Gemini changes build or tool config, ask the judge (with the diff) before safe commands; `tests` also counts test files; `off` |
@@ -181,6 +182,25 @@ gemini-runner check --folder path/to/project --ask "go run ."   # also ask the j
 
 Safe patterns added with `--safe` or `extraSafe` are still only checked after the line passes the
 "plain" test above, and path arguments still have to be inside the project.
+
+## The judge
+
+A command that is not on the safe list, and not denied, goes to a judge. `--ask` (or `ask.via`) picks it:
+
+| `--ask` | What happens |
+|---|---|
+| `gemini-then-claude` (default) | A quick Gemini judge (`agy -p` in plan mode, Hydrogen at low effort) answers first. Its allow stands. Anything it denies or is unsure about goes to the Claude judge, which decides; Claude is told the first judge did not approve it. The Gemini judge gets half the answer wait, so a slow one still leaves Claude time. |
+| `claude` | The Claude judge alone (a tool-less `claude -p` call, Sonnet at low effort). |
+| `gemini` | The Gemini judge alone. Unsure counts as deny. No Claude CLI needed. |
+| `file` | You answer, below. |
+| `deny` | Everything off the safe list is refused. |
+
+The Gemini judge is fast and costs no Claude usage. On 50 commands taken from real jobs (Hydrogen,
+low effort), it allowed all 30 harmless ones and refused all 20 risky ones, in about 8 to 20 seconds
+each. With `gemini-then-claude` it can only approve: a refusal is always Claude's. The report's
+answer table shows which judge answered each question (`gemini … → claude …` when both did).
+
+`check --ask` uses the same judge; with `ask.via` set to `file` or `deny` it asks Claude.
 
 ## Answering questions yourself
 
@@ -224,7 +244,8 @@ up to date automatically unless you override `rules`). See
 | `jobsDir` | `<user cache folder>/gemini-runner/jobs` |
 | `jobTimeoutMinutes`, `maxDenies`, `maxRedirects` | `90`, `8`, `20` |
 | `surfaceCheck` | `config` (also `tests`, `off`) |
-| `ask.via`, `ask.model`, `ask.effort`, `ask.timeoutSeconds`, `ask.claudeExe` | `claude`, `sonnet`, `low`, `90` (`1800` when `ask.via` is `file` and you did not set it), `claude` |
+| `ask.via`, `ask.model`, `ask.effort`, `ask.timeoutSeconds`, `ask.claudeExe` | `gemini-then-claude`, `sonnet`, `low`, `90` (`1800` when `ask.via` is `file` and you did not set it), `claude` |
+| `ask.gemini.model`, `ask.gemini.effort` | `gemini-4-hydrogen`, `low` (the Gemini judge) |
 | `review.via`, `review.model`, `review.effort`, `review.timeoutMinutes` | `claude`, `opus`, `medium`, `15` |
 | `extraSafe`, `extraDeny` | `[]` — regexes added on top of the built-in lists (e.g. `["make (test\|build)"]`) |
 | `rules.safe`, `rules.deny`, `rules.askIf` | the built-in lists; setting these **replaces** them, so prefer `extraSafe`/`extraDeny` |

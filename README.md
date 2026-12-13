@@ -7,8 +7,10 @@ Code (the bundled skill teaches Claude how), or by hand from a terminal.
 
 - **Plain build and test commands run straight away**: `go test`, `cargo build`, `npm test`,
   `pytest`, read-only `git`, and so on.
-- **Anything else goes to a judge** (a tool-less [Claude Code](https://docs.claude.com/en/docs/claude-code)
-  call: about 5 s and \$0.01 per question), which says allow, deny, or "do this instead".
+- **Anything else goes to a judge**, which says allow, deny, or "do this instead". By default a
+  quick Gemini judge answers first and may allow; anything it would refuse goes to a tool-less
+  [Claude Code](https://docs.claude.com/en/docs/claude-code) call (about 5 s and \$0.01 per
+  question), which decides.
 - **Dangerous commands are refused** (commits, pushes, uploads, deleting outside the project,
   global installs, system settings…). Gemini is told why and what to do instead.
 - **You can talk to it mid-job**: `gemini-runner say "use tick boxes, not switches"`.
@@ -20,7 +22,7 @@ Code (the bundled skill teaches Claude how), or by hand from a terminal.
 $ gemini-runner run --folder ./my-project --task "Fix the failing test in parser_test.go"
 JOB C:\Users\you\AppData\Local\gemini-runner\jobs\20261203-091500-fix-the-failing-test-in-parser-test-go
     0.1s  agy acp started (pid 12345) in C:\code\my-project
-    2.4s  session … · gemini-4-neon medium · mode default · ask via claude
+    2.4s  session … · gemini-4-neon medium · mode default · ask via gemini-then-claude
     2.4s  prompt 1 (task) sent
    14.0s  ALLOW   run_command: go test ./...  [policy: safe list]
    21.3s  ASK q001 execute: go run ./cmd/gen (not on the safe list: go run ./cmd/gen)
@@ -38,7 +40,7 @@ Requirements:
 | Need | Notes |
 |---|---|
 | **Antigravity CLI** (`agy`), signed in | tested with 1.5.22 |
-| **Claude Code CLI** (`claude`), signed in | for the judge and the review; a recent version, since the runner uses `claude -p` with `--json-schema`, `--effort` and `--tools` (no minimum version has been worked out). Not needed with `--ask deny --review none`. |
+| **Claude Code CLI** (`claude`), signed in | for the judge and the review; a recent version, since the runner uses `claude -p` with `--json-schema`, `--effort` and `--tools` (no minimum version has been worked out). Not needed with `--ask gemini` or `--ask deny`, and `--review none`. |
 | **git** | for `diff.patch` and the git safety checks; the project should be a git repository |
 | Go 1.27 or newer | only to build from source or use `go install` |
 

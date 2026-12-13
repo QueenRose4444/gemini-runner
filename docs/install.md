@@ -60,7 +60,8 @@ claude --version
 
 Use a recent version: the runner relies on `claude -p` with `--json-schema`, `--effort` and
 `--tools`. No minimum version has been worked out; if `claude -p` rejects one of those flags,
-update Claude Code. Each judge question costs about \$0.01 and each review about \$0.05–0.10 on a typical
+update Claude Code. Each question that reaches the Claude judge costs about \$0.01 (the default Gemini judge answers
+most routine ones first, at no Claude cost) and each review about \$0.05–0.10 on a typical
 small change (billed to your Claude account or plan).
 
 ## 3. Install gemini-runner
@@ -216,6 +217,7 @@ If you don't want to use Claude Code, the runner still works:
 gemini-runner run --ask deny --review none --task "..."
 ```
 
+- `--ask gemini` lets the Gemini judge decide alone (an `agy -p` call; unsure counts as deny).
 - `--ask deny` refuses every command that is not on the safe list (Gemini is told, and carries on
   without it).
 - `--ask file` writes each question to a file and waits for you to answer with

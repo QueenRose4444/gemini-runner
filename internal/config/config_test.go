@@ -32,7 +32,8 @@ func TestLoadMergesSuggestedConfigAndKeepsBuiltInRules(t *testing.T) {
 		t.Fatalf("override lost: model=%q effort=%q", c.Model, c.Effort)
 	}
 	// Unspecified fields in nested structs keep their defaults
-	if c.Ask.Via != "claude" || c.Ask.Model != "haiku" || c.Ask.TimeoutSeconds != 90 {
+	if c.Ask.Via != "gemini-then-claude" || c.Ask.Model != "haiku" || c.Ask.TimeoutSeconds != 90 ||
+		c.Ask.Gemini.Model != "gemini-4-hydrogen" {
 		t.Fatalf("ask merge wrong: %+v", c.Ask)
 	}
 	if c.Review.Via != "claude" || c.Review.Model != "opus" {

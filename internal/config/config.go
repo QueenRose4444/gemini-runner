@@ -18,17 +18,28 @@ import (
 
 // Ask says how questions about commands outside the safe list are answered.
 type Ask struct {
-	// Via: "claude" (a tool-less `claude -p` call), "file" (write a question
-	// file and wait for `gemini-runner answer`), or "deny" (refuse all).
+	// Via: "gemini-then-claude" (default: a Gemini judge may allow; what it
+	// denies or is unsure about goes to Claude, which decides), "claude" (a
+	// tool-less `claude -p` call), "gemini" (the Gemini judge alone; unsure
+	// counts as deny), "file" (write a question file and wait for
+	// `gemini-runner answer`), or "deny" (refuse all).
 	Via            string `json:"via"`
 	Model          string `json:"model"`
 	Effort         string `json:"effort"`
 	TimeoutSeconds int    `json:"timeoutSeconds"`
-	// ClaudeExe is the claude CLI to run for Via "claude".
+	// ClaudeExe is the claude CLI to run for the Claude judge.
 	ClaudeExe string `json:"claudeExe"`
+	// Gemini is the Gemini judge: a one-shot `agy -p` call in plan mode.
+	Gemini GeminiJudge `json:"gemini"`
 	// TimeoutSet is true when the user chose TimeoutSeconds (config file or
 	// --ask-timeout). Without it, Finish picks a default that suits Via.
 	TimeoutSet bool `json:"-"`
+}
+
+// GeminiJudge picks the model and effort of the Gemini judge.
+type GeminiJudge struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
 }
 
 // Default answer waits: a tool-less claude call answers in seconds; a person
@@ -183,11 +194,14 @@ func Default() Config {
 		MaxRedirects:      20,
 		SurfaceCheck:      "config",
 		Ask: Ask{
-			Via:            "claude",
+			Via:            "gemini-then-claude",
 			Model:          "sonnet",
 			Effort:         "low",
 			TimeoutSeconds: DefaultClaudeAskSeconds,
 			ClaudeExe:      "claude",
+			// measured 13 Dec 2026: Hydrogen low allowed 30/30 routine asks
+			// from real jobs and denied 20/20 risky ones, about 8.5 s a call
+			Gemini: GeminiJudge{Model: "gemini-4-hydrogen", Effort: "low"},
 		},
 		Review: Review{Via: "claude", Model: "opus", Effort: "medium", TimeoutMinutes: 15},
 		Rules: policy.Rules{Safe: append([]string(nil), DefaultSafe...), Deny: append([]string(nil), DefaultDeny...),

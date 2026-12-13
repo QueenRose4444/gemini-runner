@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QueenRose4444/gemini-runner/internal/ask"
 )
@@ -58,5 +59,27 @@ func TestTiered(t *testing.T) {
 				t.Fatalf("second not told: %q", c.second.got[0].Why)
 			}
 		})
+	}
+}
+
+type slow struct{}
+
+func (slow) Ask(ctx context.Context, _ ask.Question) (ask.Answer, error) {
+	<-ctx.Done()
+	return ask.Answer{}, ctx.Err()
+}
+
+// A first judge that hangs uses only its share of the wait; the second
+// still answers in time.
+func TestTieredFirstShare(t *testing.T) {
+	second := &fake{a: ask.Answer{Decision: "deny", Reason: "no", By: "claude"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	a, err := ask.Tiered{First: slow{}, Second: second, FirstShare: 0.25}.Ask(ctx, ask.Question{Action: "x"})
+	if err != nil || a.By != "claude" {
+		t.Fatalf("got %+v, %v", a, err)
+	}
+	if ctx.Err() != nil {
+		t.Fatal("the first judge used the whole wait")
 	}
 }

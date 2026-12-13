@@ -4,6 +4,29 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-13
+
+0.3.0 was tagged but its release was not built: its tests failed on the Windows and macOS runners.
+This release has everything in 0.3.0, plus:
+
+**Upgrade:** a config made with `config init` before this release sets `"ask": {"via": "claude"}`;
+change it to `"gemini-then-claude"` (or delete the line) to use the new default judge.
+
+### Added
+
+- A Gemini judge, and the default `--ask gemini-then-claude`: a quick `agy -p` call (Hydrogen, low
+  effort) answers first and its allow stands; anything it denies or is unsure about goes to the
+  Claude judge, which decides. `--ask gemini` uses the Gemini judge alone. Settings
+  `ask.gemini.model` and `ask.gemini.effort`, flag `--ask-gemini-model`. Measured on 50 commands
+  from real jobs: all 30 harmless ones allowed, all 20 risky ones refused.
+
+### Fixed
+
+- A project under a folder spelt with a Windows short name (`RUNNER~1`) had every path in it
+  refused, and agy config above the project was not watched when the repository was reached
+  through a link, a junction or a short name (macOS `/var`, Windows temp folders).
+- `check --ask` with `ask.via` set to `file` asks Claude instead of waiting for an answer file.
+
 ## [0.3.0] - 2026-12-13
 
 **Upgrade from 0.2.0:** in agy's `accept-edits` mode (0.2.0's default) the agent could write

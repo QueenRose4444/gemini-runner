@@ -7,10 +7,11 @@
   "maxRedirects": 20,
   "surfaceCheck": "config",
   "ask": {
-    "via": "claude",
+    "via": "gemini-then-claude",
     "model": "sonnet",
     "effort": "low",
-    "timeoutSeconds": 90
+    "timeoutSeconds": 90,
+    "gemini": { "model": "gemini-4-hydrogen", "effort": "low" }
   },
   "review": {
     "via": "claude",
