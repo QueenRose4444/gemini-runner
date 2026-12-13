@@ -20,3 +20,14 @@ func KillTree(pid int) error {
 	}
 	return syscall.Kill(pid, syscall.SIGKILL)
 }
+
+// Alive reports whether a process with this PID is running. It looks at the PID
+// only (never a process name). A process this user may not signal still counts
+// as alive.
+func Alive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	err := syscall.Kill(pid, 0)
+	return err == nil || err == syscall.EPERM
+}

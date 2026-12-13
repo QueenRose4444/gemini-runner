@@ -50,15 +50,41 @@ type Rules struct {
 	// AskIf: options that make a safe-listed segment asked instead
 	// (matched anywhere in the segment, case-insensitive).
 	AskIf []string `json:"askIf"`
+	// AgentConfigEdits: what happens to a write to agy's own config in the
+	// project (AgentConfigDirs, AgentConfigFiles): "deny" (default) or "ask".
+	AgentConfigEdits string `json:"agentConfigEdits,omitempty"`
+}
+
+// AgentConfigDirs and AgentConfigFiles are where agy reads hooks, rules,
+// skills, plugins and context in a project. A hooks.json written there runs
+// its command on agy's next tool call with no permission request, so the
+// agent must not write them.
+var (
+	AgentConfigDirs  = map[string]bool{".agents": true, ".agent": true, "_agents": true, "_agent": true}
+	AgentConfigFiles = map[string]bool{"gemini.md": true, "agents.md": true}
+)
+
+// IsAgentConfig reports whether a path (any separators) is inside an agent
+// config folder or is a context file.
+func IsAgentConfig(path string) bool {
+	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
+	for i, part := range parts {
+		name := strings.ToLower(strings.TrimRight(part, ". "))
+		if AgentConfigDirs[name] || i == len(parts)-1 && AgentConfigFiles[name] {
+			return true
+		}
+	}
+	return false
 }
 
 // Policy is a compiled rule set bound to the job's folders.
 type Policy struct {
-	safe  []*regexp.Regexp
-	deny  []*regexp.Regexp
-	askIf []*regexp.Regexp
-	roots []string // normalized; roots[0] is the working folder
-	raw   []string // the same roots, cleaned but not case-folded
+	safe       []*regexp.Regexp
+	deny       []*regexp.Regexp
+	askIf      []*regexp.Regexp
+	agentEdits Verdict
+	roots      []string // normalized; roots[0] is the working folder
+	raw        []string // the same roots, cleaned but not case-folded
 	// RepoCheck, when set, is asked about the folder every segment runs in
 	// (and a git -C folder); a reason denies the line. It returns why git (run directly or by a build tool) could be
 	// unsafe there, such as a git repository made during the job, or "".
@@ -67,7 +93,14 @@ type Policy struct {
 
 // New compiles the rules. roots[0] is the agent's working folder.
 func New(r Rules, roots []string) (*Policy, error) {
-	p := &Policy{}
+	p := &Policy{agentEdits: Deny}
+	switch r.AgentConfigEdits {
+	case "", "deny":
+	case "ask":
+		p.agentEdits = Ask
+	default:
+		return nil, fmt.Errorf("agentConfigEdits must be deny or ask, not %q", r.AgentConfigEdits)
+	}
 	for _, s := range r.Safe {
 		re, err := regexp.Compile(`(?i)^(?:` + s + `)$`)
 		if err != nil {
@@ -124,9 +157,16 @@ func (p *Policy) Inside(path string) bool {
 // and reports whether it is inside a root, as Inside describes. The result
 // is spelt with the root's own spelling, so folders compare as text.
 func (p *Policy) resolve(base, path string) (string, bool) {
+	abs, ok, _ := p.resolveWhy(base, path)
+	return abs, ok
+}
+
+// resolveWhy is resolve that also says whether the path was refused for
+// being agy config (and would otherwise be inside).
+func (p *Policy) resolveWhy(base, path string) (abs string, ok, agentConfig bool) {
 	path = strings.Trim(path, `"'`)
 	if path == "" || strings.ContainsAny(path, "~$%") {
-		return "", false
+		return "", false, false
 	}
 	// agy writes some paths as /D:/x
 	if len(path) >= 3 && (path[0] == '/' || path[0] == '\\') && path[2] == ':' {
@@ -135,11 +175,11 @@ func (p *Policy) resolve(base, path string) (string, bool) {
 	// a colon anywhere but after a drive letter: a PowerShell provider path
 	// (FileSystem::, Env:, HKCU:), a -Param:value, a stream name, or a URL
 	if c := strings.IndexByte(path, ':'); c >= 0 && (c != 1 || strings.IndexByte(path[2:], ':') >= 0) {
-		return "", false
+		return "", false, false
 	}
 	switch {
 	case strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, `//`):
-		return "", false // UNC or device path
+		return "", false, false // UNC or device path
 	case strings.HasPrefix(path, `\`) || strings.HasPrefix(path, `/`):
 		// root of the current drive, not the project
 		path = filepath.VolumeName(base) + path
@@ -154,19 +194,23 @@ func (p *Policy) resolve(base, path string) (string, bool) {
 			for _, seg := range strings.Split(strings.TrimPrefix(n, r), "/") {
 				// Windows drops trailing dots and spaces: ".git." is .git
 				if strings.TrimRight(seg, ". ") == ".git" {
-					return "", false
+					return "", false, false
 				}
 			}
+			// agy's hooks, rules and context files count as outside too
+			if IsAgentConfig(strings.TrimPrefix(n, r)) {
+				return "", false, !linked(p.raw[i], unclean)
+			}
 			if linked(p.raw[i], unclean) {
-				return "", false
+				return "", false, false
 			}
 			if len(path) >= len(p.raw[i]) && strings.EqualFold(path[:len(p.raw[i])], p.raw[i]) {
 				path = p.raw[i] + path[len(p.raw[i]):]
 			}
-			return path, true
+			return path, true, false
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // linked reports whether the path, followed component by component as
@@ -578,8 +622,12 @@ func (p *Policy) Edit(path string) Decision {
 			return Decision{Deny, "deny rule: " + re.String()[4:]}
 		}
 	}
-	if p.Inside(path) {
+	_, in, agent := p.resolveWhy(p.raw[0], path)
+	switch {
+	case in:
 		return Decision{Allow, "edit inside the project"}
+	case agent:
+		return Decision{p.agentEdits, "edit to agy's own config (hooks, rules, skills, GEMINI.md, AGENTS.md): " + path}
 	}
 	return Decision{Deny, "edit outside the project (or in .git): " + path}
 }

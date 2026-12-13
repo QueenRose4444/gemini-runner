@@ -45,6 +45,9 @@ type Baseline struct {
 	// Nested: git repositories inside Root other than Top (submodules,
 	// vendored repos), by folder relative to Root.
 	Nested map[string]Nested `json:"nested,omitempty"`
+	// AgentFiles: hashes of agy's own config (hooks, rules, skills,
+	// GEMINI.md, AGENTS.md) in and above Root; see AgentChanged.
+	AgentFiles map[string]string `json:"agentFiles,omitempty"`
 }
 
 // Nested is a repository found inside the job's folder at the start.
@@ -77,6 +80,7 @@ func git(dir string, args ...string) (string, error) {
 func Take(dir string) Baseline {
 	b := Baseline{Root: filepath.Clean(dir), Started: time.Now()}
 	b.Nested = findNested(b.Root, "")
+	b.AgentFiles = agentFiles(b.Root, "")
 	top, err := git(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		b.Note = "not a git repository: no diff"
@@ -89,6 +93,7 @@ func Take(dir string) Baseline {
 		b.Top = filepath.Join(b.Root, rel)
 	}
 	delete(b.Nested, relTo(b.Root, b.Top))
+	b.AgentFiles = agentFiles(b.Root, b.Top)
 	b.Git = true
 	head, err := git(dir, "rev-parse", "HEAD")
 	if err != nil {

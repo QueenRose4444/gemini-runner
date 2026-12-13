@@ -22,9 +22,10 @@ var suggestedConfig []byte
 //go:embed skills/gemini-runner/SKILL.md
 var claudeSkill []byte
 
-func cmdUpdate(args []string) error {
+// cmdUpdate exits 10 for "update --check" when an update is available.
+func cmdUpdate(args []string) (int, error) {
 	fs := flag.NewFlagSet("update", flag.ExitOnError)
-	check := fs.Bool("check", false, "only check if a newer release is available")
+	check := fs.Bool("check", false, "only check if a newer release is available (exit 10 if there is one, 0 if up to date)")
 	force := fs.Bool("force", false, "reinstall even if already on the latest version")
 	target := fs.String("version", "", "install a specific release tag (e.g. v0.1.0)")
 	noSkill := fs.Bool("no-skill", false, "do not refresh an installed Claude Code skill")
@@ -39,7 +40,7 @@ func cmdUpdate(args []string) error {
 		Force:          *force,
 	})
 	if err != nil {
-		return err
+		return exitError, err
 	}
 	if res.Updated && !*noSkill {
 		if p, err := claudeSkillPath(""); err == nil {
@@ -53,7 +54,15 @@ func cmdUpdate(args []string) error {
 			}
 		}
 	}
-	return nil
+	return updateExit(*check, res), nil
+}
+
+// updateExit is 10 when --check found an update, otherwise 0.
+func updateExit(check bool, res update.Result) int {
+	if check && res.Available {
+		return exitUpdateAvail
+	}
+	return 0
 }
 
 func cmdConfig(args []string) error {

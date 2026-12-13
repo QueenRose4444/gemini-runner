@@ -3,11 +3,12 @@
 // reports tokens, time and every decision.
 //
 //	gemini-runner run          --task-file task.md [--folder DIR] [--model M] [--effort E] ...
-//	gemini-runner say          [--job ID|DIR|latest] "message for Gemini"
+//	gemini-runner say          [--job ID|DIR|latest] [--] "message for Gemini"
 //	gemini-runner stop         [--job ...]
+//	gemini-runner jobs         [--all]
 //	gemini-runner answer       [--job ...] --id q001 --decision allow|deny|instead [--reason R] [--instead TEXT]
-//	gemini-runner status       [--job ...]
-//	gemini-runner check        [--folder DIR] "command line"
+//	gemini-runner status       [--job ...] [--json]
+//	gemini-runner check        [--folder DIR] [--] "command line"
 //	gemini-runner config       path|init|show
 //	gemini-runner setup-claude [--project DIR] [--remove]
 //	gemini-runner update       [--check] [--force] [--version TAG]
@@ -41,64 +42,59 @@ func (m *multi) Set(s string) error { *m = append(*m, s); return nil }
 
 func main() {
 	update.CleanupOldExe()
-	if len(os.Args) < 2 {
-		usage()
-		os.Exit(2)
+	os.Exit(dispatch(os.Args[1:]))
+}
+
+// dispatch runs one command line and returns the exit code.
+func dispatch(args []string) int {
+	if len(args) == 0 {
+		usage(os.Stderr)
+		return exitUsage
+	}
+	switch classifyTop(args[0]) {
+	case topVersion:
+		fmt.Println("gemini-runner", versionString())
+		return 0
+	case topHelp:
+		usage(os.Stdout)
+		return 0
 	}
 	var err error
 	code := 0
-	switch os.Args[1] {
+	rest := args[1:]
+	switch args[0] {
 	case "run":
-		code, err = cmdRun(os.Args[2:])
+		code, err = cmdRun(rest)
 	case "say":
-		err = cmdSay(os.Args[2:])
+		err = cmdSay(rest)
 	case "stop":
-		err = cmdStop(os.Args[2:])
+		err = cmdStop(rest)
+	case "jobs":
+		err = cmdJobs(rest)
 	case "answer":
-		err = cmdAnswer(os.Args[2:])
+		err = cmdAnswer(rest)
 	case "status":
-		err = cmdStatus(os.Args[2:])
+		err = cmdStatus(rest)
 	case "check":
-		err = cmdCheck(os.Args[2:])
+		code, err = cmdCheck(rest)
 	case "config":
-		err = cmdConfig(os.Args[2:])
+		err = cmdConfig(rest)
 	case "setup-claude":
-		err = cmdSetupClaude(os.Args[2:])
+		err = cmdSetupClaude(rest)
 	case "update", "self-update":
-		err = cmdUpdate(os.Args[2:])
-	case "version", "-v", "--version":
-		fmt.Println("gemini-runner", versionString())
-	case "-h", "--help", "help":
-		usage()
+		code, err = cmdUpdate(rest)
 	default:
-		usage()
-		os.Exit(2)
+		fmt.Fprintf(os.Stderr, "gemini-runner: unknown command %q\n\n", args[0])
+		usage(os.Stderr)
+		return exitUsage
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "gemini-runner:", err)
-		if code == 0 {
-			code = 1
+		if c := codeOf(err); code == 0 || c != exitError {
+			code = c
 		}
 	}
-	os.Exit(code)
-}
-
-func usage() {
-	fmt.Fprint(os.Stderr, `gemini-runner: drive Gemini (agy acp) with a command policy and Claude as the reviewer
-
-  run           start a job and wait for it to end (prints one line per event)
-  say           send Gemini a message mid-job
-  stop          end a running job
-  answer        answer a question in --ask file mode
-  status        print a job's status.json
-  check         show what the policy does with a command line
-  config        path, init, or show your config file
-  setup-claude  install or remove the Claude Code skill
-  update        check for and install the latest release
-  version       print the version
-
-Run "gemini-runner <command> -h" for its flags.
-`)
+	return code
 }
 
 // version is set at release build time with -ldflags "-X main.version=v1.2.3".
@@ -124,17 +120,17 @@ func loadConfig(path string) (config.Config, error) {
 
 func cmdRun(args []string) (int, error) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "config file (default %APPDATA%/gemini-runner/config.json)")
+	cfgPath := fs.String("config", "", "config file (default: gemini-runner/config.json in your user config folder; 'gemini-runner config path' prints it)")
 	folder := fs.String("folder", "", "project folder Gemini works in (default: current folder)")
 	task := fs.String("task", "", "the task text")
 	taskFile := fs.String("task-file", "", "read the task from this file")
 	name := fs.String("name", "", "short job name (default: from the task)")
 	model := fs.String("model", "", "model: gemini-4-neon, gemini-4-carbon, gemini-4-hydrogen, ...")
 	effort := fs.String("effort", "", "thinking level: low, medium, high, xhigh, max")
-	mode := fs.String("mode", "", "agy mode: accept-edits (default), default, auto, plan")
+	mode := fs.String("mode", "", "agy mode: default (every edit is checked by the runner), accept-edits (workspace writes are NOT checked), plan; auto is refused")
 	askVia := fs.String("ask", "", "who decides commands off the safe list: claude, file, deny")
 	askModel := fs.String("ask-model", "", "Claude model for --ask claude (default sonnet)")
-	askTimeout := fs.Int("ask-timeout", 0, "seconds to wait for an answer before denying")
+	askTimeout := fs.Int("ask-timeout", 0, "seconds to wait for an answer before denying (default 90 for --ask claude, 1800 for --ask file)")
 	jobsDir := fs.String("jobs-dir", "", "where job folders go")
 	timeoutMin := fs.Int("timeout", 0, "job time limit in minutes")
 	reviewVia := fs.String("review", "", "after the job: claude (read-only review to review.md), chat, none")
@@ -145,6 +141,9 @@ func cmdRun(args []string) (int, error) {
 	fs.Var(&safe, "safe", "extra safe-list regex for this job, whole command segment (repeatable)")
 	fs.Var(&deny, "deny", "extra deny regex for this job (repeatable)")
 	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return 2, usageErr("unexpected argument %q: give the task with --task or --task-file", fs.Arg(0))
+	}
 
 	c, err := loadConfig(*cfgPath)
 	if err != nil {
@@ -164,13 +163,14 @@ func cmdRun(args []string) (int, error) {
 	set(&c.Review.Via, *reviewVia)
 	set(&c.Review.Model, *reviewModel)
 	set(&c.SurfaceCheck, *surface)
-	switch c.SurfaceCheck {
-	case "config", "tests", "off":
-	default:
-		return 2, fmt.Errorf("--surface must be config, tests or off, not %q", c.SurfaceCheck)
+	if err := validateRun(c); err != nil {
+		return 2, err
+	}
+	if *askTimeout < 0 {
+		return 2, usageErr("--ask-timeout must be a number of seconds above 0, not %d", *askTimeout)
 	}
 	if *askTimeout > 0 {
-		c.Ask.TimeoutSeconds = *askTimeout
+		c.Ask.TimeoutSeconds, c.Ask.TimeoutSet = *askTimeout, true
 	}
 	if *timeoutMin > 0 {
 		c.JobTimeoutMinutes = *timeoutMin
@@ -223,6 +223,9 @@ func cmdRun(args []string) (int, error) {
 	})
 	j.Save()
 	fmt.Printf("JOB %s\n", j.Dir)
+	if w := modeWarning(c.Mode); w != "" {
+		j.Say("%s", w)
+	}
 
 	var asker ask.Asker
 	switch c.Ask.Via {
@@ -232,8 +235,6 @@ func cmdRun(args []string) (int, error) {
 		asker = ask.File{JobDir: j.Dir, Notify: func(p string) { j.Say("QUESTION %s", p) }}
 	case "deny":
 		asker = ask.Deny{}
-	default:
-		return 2, fmt.Errorf("--ask must be claude, file or deny, not %q", c.Ask.Via)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -241,6 +242,14 @@ func cmdRun(args []string) (int, error) {
 	base := review.Take(dir)
 	_ = ask.WriteJSON(filepath.Join(j.Dir, "baseline.json"), base)
 	w := watchFolders(dir, addDirs, base, c.SurfaceCheck)
+	for i, b := range w.bases {
+		if h := b.Hooks(); len(h) > 0 {
+			for k := range h {
+				h[k] = w.label(i, h[k])
+			}
+			j.Say("WARNING agy hooks in the project run their commands without asking the runner: %s", strings.Join(h, ", "))
+		}
+	}
 	st, runErr := runner.Run(ctx, runner.Options{Cfg: c, Folder: dir, AddDirs: addDirs, Task: text, Job: j, Asker: asker,
 		Guard: w.tampered, RepoCheck: w.repoCheck, Surface: w.surface, Version: versionString()})
 	finish(c, j, dir, text, base, &st, runErr)
@@ -258,6 +267,23 @@ func cmdRun(args []string) (int, error) {
 	default:
 		return 4, nil
 	}
+}
+
+// validateRun checks the settings that pick a mode before any job folder is
+// made, so a typo is a usage error and not a job that quietly skips a step.
+func validateRun(c config.Config) error {
+	for _, chk := range []error{
+		oneOf("--review", c.Review.Via, reviewValues, false),
+		oneOf("--effort", c.Effort, effortValues, true),
+		checkMode(c.Mode),
+		oneOf("--ask", c.Ask.Via, askValues, false),
+		oneOf("--surface", c.SurfaceCheck, surfaceVals, false),
+	} {
+		if chk != nil {
+			return chk
+		}
+	}
+	return nil
 }
 
 // watched holds the start state of the job folder and every --add-dir
@@ -288,7 +314,7 @@ func (w *watched) label(i int, f string) string {
 func (w *watched) tampered() []string {
 	var out []string
 	for i, b := range w.bases {
-		for _, f := range b.Tampered() {
+		for _, f := range append(b.Tampered(), b.AgentChanged()...) {
 			out = append(out, w.label(i, f))
 		}
 	}
@@ -380,24 +406,48 @@ func jobFlag(fs *flag.FlagSet) (*string, *string) {
 	return ref, cfgPath
 }
 
-func resolveJob(ref, cfgPath string) (string, error) {
+// jobsDirFor loads the config and returns the jobs folder.
+func jobsDirFor(cfgPath string) (string, error) {
 	c, err := loadConfig(cfgPath)
 	if err != nil {
 		return "", err
 	}
 	c.Finish()
-	return job.Resolve(c.JobsDir, ref)
+	return c.JobsDir, nil
+}
+
+func resolveJob(ref, cfgPath string) (string, error) {
+	jobs, err := jobsDirFor(cfgPath)
+	if err != nil {
+		return "", err
+	}
+	return job.Resolve(jobs, ref)
+}
+
+// resolveRunningJob is for commands that act on a live job (say, stop): the
+// job must be starting or running with a live runner. verb is "message" or
+// "stop".
+func resolveRunningJob(ref, cfgPath, verb string) (string, error) {
+	jobs, err := jobsDirFor(cfgPath)
+	if err != nil {
+		return "", err
+	}
+	return job.ResolveRunning(jobs, ref, verb)
 }
 
 func cmdSay(args []string) error {
 	fs := flag.NewFlagSet("say", flag.ExitOnError)
 	ref, cfgPath := jobFlag(fs)
-	fs.Parse(args)
-	text := strings.Join(fs.Args(), " ")
-	if strings.TrimSpace(text) == "" {
-		return fmt.Errorf(`usage: gemini-runner say [--job ID] "message"`)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "usage: gemini-runner say [--job ID] [--config FILE] [--] \"message\"\n\n"+
+			"Flags may come before or after the message. Use -- before a message that\ncontains a flag name: say -- \"--job is a word\"\n\n")
+		fs.PrintDefaults()
 	}
-	dir, err := resolveJob(*ref, *cfgPath)
+	text := strings.Join(parseInterspersed(fs, args), " ")
+	if strings.TrimSpace(text) == "" {
+		return usageErr(`usage: gemini-runner say [--job ID] [--] "message"`)
+	}
+	dir, err := resolveRunningJob(*ref, *cfgPath, "message")
 	if err != nil {
 		return err
 	}
@@ -413,7 +463,7 @@ func cmdStop(args []string) error {
 	fs := flag.NewFlagSet("stop", flag.ExitOnError)
 	ref, cfgPath := jobFlag(fs)
 	fs.Parse(args)
-	dir, err := resolveJob(*ref, *cfgPath)
+	dir, err := resolveRunningJob(*ref, *cfgPath, "stop")
 	if err != nil {
 		return err
 	}
@@ -457,23 +507,8 @@ func cmdAnswer(args []string) error {
 	return nil
 }
 
-func cmdStatus(args []string) error {
-	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	ref, cfgPath := jobFlag(fs)
-	fs.Parse(args)
-	dir, err := resolveJob(*ref, *cfgPath)
-	if err != nil {
-		return err
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "status.json"))
-	if err != nil {
-		return err
-	}
-	fmt.Printf("%s\n%s\n", dir, b)
-	return nil
-}
-
-func cmdCheck(args []string) error {
+// cmdCheck prints the policy's verdict and exits 0 allow, 10 ask, 11 deny.
+func cmdCheck(args []string) (int, error) {
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "config file")
 	folder := fs.String("folder", ".", "project folder")
@@ -481,19 +516,33 @@ func cmdCheck(args []string) error {
 	task := fs.String("task", "general development work in this project", "task text for --ask")
 	var safe multi
 	fs.Var(&safe, "safe", "extra safe-list regex (repeatable)")
-	fs.Parse(args)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "usage: gemini-runner check [--folder DIR] [--config FILE] [--safe REGEX] [--ask] [--] \"command line\"\n\n"+
+			"Flags may come before or after the command line; -- ends them.\n"+
+			"Exit code: 0 allow, 10 ask, 11 deny, 2 empty command or bad folder.\n\n")
+		fs.PrintDefaults()
+	}
+	line := strings.Join(parseInterspersed(fs, args), " ")
+	if strings.TrimSpace(line) == "" {
+		return exitUsage, usageErr(`usage: gemini-runner check [--folder DIR] [--] "command line"`)
+	}
+	dir, err := filepath.Abs(*folder)
+	if err != nil {
+		return exitError, err
+	}
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return exitUsage, usageErr("--folder %s is not a folder", dir)
+	}
 	c, err := loadConfig(*cfgPath)
 	if err != nil {
-		return err
+		return exitError, err
 	}
 	c.ExtraSafe = append(c.ExtraSafe, safe...)
 	c.Finish()
-	dir, _ := filepath.Abs(*folder)
 	p, err := policy.New(c.Rules, []string{dir})
 	if err != nil {
-		return err
+		return exitError, err
 	}
-	line := strings.Join(fs.Args(), " ")
 	d := p.Command(line)
 	fmt.Printf("%s: %s\n", d.Verdict, d.Reason)
 	if *askToo && d.Verdict == policy.Ask {
@@ -503,9 +552,20 @@ func cmdCheck(args []string) error {
 		a, err := ask.Claude{Exe: c.Ask.ClaudeExe, Model: c.Ask.Model, Effort: c.Ask.Effort, Dir: os.TempDir()}.Ask(ctx,
 			ask.Question{ID: "check", Task: *task, Folder: dir, Kind: "execute", Action: line, Why: d.Reason})
 		if err != nil {
-			return err
+			return exitError, err
 		}
 		fmt.Printf("claude (%.1fs, %s): %s: %s %s\n", time.Since(t0).Seconds(), a.By, a.Decision, a.Reason, a.Instead)
 	}
-	return nil
+	return checkExit(d.Verdict), nil
+}
+
+// checkExit maps the policy's verdict to the exit code.
+func checkExit(v policy.Verdict) int {
+	switch v {
+	case policy.Allow:
+		return 0
+	case policy.Deny:
+		return exitCheckDeny
+	}
+	return exitCheckAsk
 }

@@ -1,1 +1,5 @@
 blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/QueenRose4444/gemini-runner/security/advisories/new
+    about: A way around the safe list, deny list or guards, or a problem in the installer or updater. Please don't open a public issue for these.

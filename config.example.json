@@ -1,7 +1,7 @@
 {
   "model": "gemini-4-neon",
   "effort": "medium",
-  "mode": "accept-edits",
+  "mode": "default",
   "jobTimeoutMinutes": 90,
   "maxDenies": 8,
   "maxRedirects": 20,

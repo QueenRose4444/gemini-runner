@@ -1,0 +1,87 @@
+# Changelog
+
+All notable changes are listed here. Versions follow [semantic versioning](https://semver.org).
+
+## [Unreleased]
+
+- Public-repo tidy-up: the deploy-tools deny rule is now a documented group (wrangler, flyctl,
+  netlify/vercel/firebase deploy); add your own tools with `extraDeny`.
+- Workflows: actions pinned to commit SHAs, least-privilege permissions per job, Dependabot, and a
+  release only after tests pass on Windows, Linux and macOS. Release notes come from this file.
+- SECURITY.md, CONTRIBUTING.md and this changelog.
+- CLI: `-V`, `--v`, `-v` and `--version` print the version, `-h`, `--h`, `-help` and `--help` print
+  help to stdout and exit 0, and an unknown command exits 2 with a message. The help text has
+  examples and the exit codes.
+- `say` and `check` accept flags before or after the text, and `--` to end them. `say` and `stop`
+  refuse a job that is not running (live runner process); with several running jobs and no
+  `--job` they list them and exit 2.
+- New `jobs` command: running jobs and the last 24 hours (`--all` for every job). `status` prints a
+  summary; `--json` prints the raw `status.json`.
+- `run` checks `--review`, `--effort`, `--mode`, `--ask` and `--surface` before it makes a job
+  folder (exit 2 on a bad value). `--ask file` waits 30 minutes for an answer unless you set a
+  time. `check` exits 0 (allow), 10 (ask), 11 (deny) or 2 (empty command, bad folder).
+  `update --check` exits 10 when an update is available.
+- The default agy mode is now `default`: every file write comes to the runner as a permission
+  request. `--mode auto` is refused (measured on agy 1.5.22: it ran a delete, a git command and a
+  write outside the project with no permission request). `--mode accept-edits` is allowed with a
+  warning, because workspace writes are then not checked.
+- Writes to agy's own config in the project (`.agents`, `.agent`, `_agents`, `_agent` folders,
+  `GEMINI.md`, `AGENTS.md`) are denied (`rules.agentConfigEdits`: `deny`, or `ask`), because a
+  `hooks.json` written there runs its command on agy's next tool call with no permission request.
+  Those paths count as outside the project for commands. Their hashes are checked during the job
+  (in the project and in the folders above it up to the repository top): a change halts the job.
+  Hooks that already exist print a warning at job start.
+- Docs: the README, usage, install and how-it-works pages and the bundled skill match the code
+  (exit codes, safe list, per-OS config paths, installer PATH behaviour, requirements, what agy
+  does with MCP servers and hooks).
+
+## [0.2.0] - 2026-12-13
+
+Fixes from three code reviews.
+
+### Security
+
+- The deny list is checked on the line as written and with harmless redirects removed:
+  `go>$null test -exec=x` was allowed. `> nul.txt` is a file write, not a harmless redirect.
+- Off Windows a backslash is a shell escape: it makes a line not plain and is removed before the
+  deny and delete checks.
+- Every delete in a line is checked; `-Param:value` paths, comma arrays and pipeline deletes (no
+  path) are handled; `Push-Location` and `Pop-Location` count as `cd`.
+- Paths are resolved from the folder each part runs in; a path through a symlink or junction
+  (also `link/..`) counts as outside; names ignore case only on Windows and macOS.
+- A command is denied when any part would run inside a git repository made during the job, or
+  one whose git files changed (also through `git -C`).
+- Options that move a safe tool to another folder or config are asked (`go -C`/`-modfile`,
+  `npm --prefix`/`--userconfig`/`--script-shell`, `cargo --manifest-path`/`-Z`,
+  `golangci-lint -c`), as are commands that run in dependency folders (`node_modules`, `target`, ...).
+- git deny rules accept options before the subcommand (`-C <dir>`, `--no-pager`, ...); `-c` is
+  matched in lower case only.
+
+### Added
+
+- Surface check (`surfaceCheck`: `config`, `tests` or `off`): once build, test or tool config
+  changed during a job, commands that run project code go to the judge with the diff.
+- `maxRedirects`: the judge's "do this instead" answers no longer count as refusals.
+- `--add-dir` folders are guarded like the project folder.
+- Gitignored files written during a job are listed in `report.md`.
+
+### Changed
+
+- Gemini's text (command, description, recent actions, diff, the runner's reason) is fenced as
+  untrusted in the judge's prompt.
+- The git guard runs after every tool call too, and a change cancels the turn at once.
+- Messages from the inbox use one format; messages queued beside `STOP` stay in the inbox.
+- Job folders never collide; off Windows the agent runs in its own process group.
+- `update` compares versions and never downgrades without `--force` or `--version`.
+- CI runs the tests on Windows, Linux and macOS; releases carry build provenance attestations.
+- The README explains what the runner protects against and what it does not.
+
+## [0.1.0] - 2026-12-03
+
+First release: runs Gemini through `agy acp` with a safe list, a deny list and a Claude judge for
+everything else; mid-job messages; diff, report and a read-only Claude review after the job;
+installers, self-update and a bundled Claude Code skill.
+
+[Unreleased]: https://github.com/QueenRose4444/gemini-runner/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/QueenRose4444/gemini-runner/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/QueenRose4444/gemini-runner/releases/tag/v0.1.0

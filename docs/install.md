@@ -1,12 +1,15 @@
 # Installing gemini-runner
 
-gemini-runner is one small program. It needs two other command-line tools to do its job:
+gemini-runner is one small program for people who use Claude Code and want Gemini (through
+Antigravity) to do well-defined coding jobs under supervision. You can use it from Claude Code (the
+bundled skill) or by hand. It needs two other command-line tools to do its job:
 
 | Tool | What it is used for | Required? |
 |---|---|---|
-| **Antigravity CLI** (`agy`) | runs Gemini, the agent that does the work | yes |
-| **Claude Code** (`claude`) | the judge for unusual commands, and the end-of-job review | yes with the default settings (see [Without Claude](#without-claude)) |
+| **Antigravity CLI** (`agy`) | runs Gemini, the agent that does the work | yes; tested with 1.5.22 |
+| **Claude Code** (`claude`) | the judge for unusual commands, and the end-of-job review | yes with the default settings (see [Without Claude](#without-claude)); a recent version, see below |
 | **git** | the diff of what changed, and the git safety checks | strongly recommended; the project folder should be a git repository |
+| **Go** 1.27 or newer | only to build from source or use `go install` | no |
 
 ## 1. Install the Antigravity CLI and sign in
 
@@ -56,7 +59,8 @@ claude --version
 ```
 
 Use a recent version: the runner relies on `claude -p` with `--json-schema`, `--effort` and
-`--tools`. Each judge question costs about \$0.01 and each review about \$0.05–0.10 on a typical
+`--tools`. No minimum version has been worked out; if `claude -p` rejects one of those flags,
+update Claude Code. Each judge question costs about \$0.01 and each review about \$0.05–0.10 on a typical
 small change (billed to your Claude account or plan).
 
 ## 3. Install gemini-runner
@@ -85,9 +89,17 @@ Open a new terminal afterwards so your PATH picks it up.
 curl -fsSL https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/install.sh | sh
 ```
 
-Installs to `~/.local/bin` (set `INSTALL_DIR=/some/dir` before `sh` to change that), verifies the
-SHA-256 checksum, writes a suggested `config.json` if missing, and installs the Claude Code skill if
-Claude Code is present (set `GEMINI_RUNNER_NO_SKILL=1` to skip).
+Installs to `~/.local/bin`, verifies the SHA-256 checksum, writes a suggested `config.json` if
+missing, and installs the Claude Code skill if Claude Code is present. It does not change your
+PATH: if `~/.local/bin` is not on it, the installer prints the line to add to your shell profile.
+
+To install somewhere else, or to skip the skill, put the variable on the `sh` side of the pipe (a
+variable before `curl` is set for curl, not for `sh`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/install.sh | INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/QueenRose4444/gemini-runner/master/install.sh | GEMINI_RUNNER_NO_SKILL=1 sh
+```
 
 ### Download by hand
 
@@ -182,7 +194,9 @@ gemini-runner check --folder . "go test ./..."     # should print: allow: ...
 gemini-runner check --folder . "git push"          # should print: deny: ...
 ```
 
-`check` only shows what the rules would do; it runs nothing and costs nothing.
+`check` only shows what the rules would do; it runs nothing and costs nothing. Its exit code is `0`
+for allow, `10` for ask, `11` for deny, and `2` for an empty command or a folder that does not
+exist.
 
 Then try a real job in a git project with a small, clear task:
 
@@ -205,7 +219,9 @@ gemini-runner run --ask deny --review none --task "..."
 - `--ask deny` refuses every command that is not on the safe list (Gemini is told, and carries on
   without it).
 - `--ask file` writes each question to a file and waits for you to answer with
-  `gemini-runner answer` (see [usage.md](usage.md#answering-questions-yourself)).
+  `gemini-runner answer` (see [usage.md](usage.md#answering-questions-yourself)). The wait is 30
+  minutes unless you set `--ask-timeout` (or `ask.timeoutSeconds`); a question not answered by then
+  counts as deny.
 - `--review none` skips the review; `diff.patch` and `report.md` are still written.
 
 Put these in your [config file](usage.md#config-file) to make them the default.
@@ -215,7 +231,7 @@ Put these in your [config file](usage.md#config-file) to make them the default.
 ### Update
 
 ```sh
-gemini-runner update --check   # check if a newer release is available
+gemini-runner update --check   # check if a newer release is available (exit 10 if there is one, 0 if up to date)
 gemini-runner update           # download, verify SHA-256, replace binary, and refresh Claude skill
 gemini-runner update --version v0.1.0   # install a specific release tag
 ```

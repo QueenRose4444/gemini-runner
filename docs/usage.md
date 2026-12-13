@@ -17,8 +17,11 @@ constraints, which tests to run, and what "done" looks like.
 
 What happens:
 
-1. It starts `agy acp` in the project folder, in `accept-edits` mode: Gemini can create and edit
-   files inside the folder freely.
+1. It starts `agy acp` in the project folder, in `default` mode: every file write Gemini makes
+   comes to the runner as a permission request, and the rules answer it (inside the project:
+   allowed; see [agy's own config](#agys-own-config) for the exceptions). Before it starts, `run`
+   checks `--review`, `--effort`, `--mode`, `--ask` and `--surface`; a bad value exits 2 and no job
+   folder is made.
 2. It sends the task with a short preamble: commands are checked, a refused command ends its turn,
    no commits or branch changes, read files with its own file tools, finish with a report.
 3. Every shell command Gemini wants to run comes to the runner first (see [The rules](#the-rules)).
@@ -35,26 +38,64 @@ The runner **never commits**. You read the review, check the diff, and commit.
 |---|---|
 | `JOB <folder>` | always the first line: where this job's files go |
 | `ALLOW` / `DENY` … `[policy: …]` | decided by the rules |
-| `ASK q001 …` | a command went to the judge; the next `ALLOW`/`DENY`/`INSTEAD` line is its answer |
+| `ASK q001 …` | a command or edit went to the judge; the next `ALLOW`/`DENY`/`INSTEAD` line is its answer |
 | `QUESTION <path>` | `--ask file` mode only: answer it before the time limit (below) |
+| `message → Gemini: …` | a message you sent with `say` was passed to Gemini |
+| `STOP requested` | `stop` was received; the turn is cancelled |
+| `WARNING …` | at job start: `--mode accept-edits` (workspace writes are not checked), or agy hooks already in the project (they run commands without asking the runner) |
+| `HALT …` | a guarded file changed (git files, or agy config; see below): every further request is denied |
 | `END <state> · …` | Gemini is done. States: `finished`, `needs-help`, `timeout`, `stopped`, `cancelled`, `failed` |
 | `REPORT <path>` | report.md written |
 | `REVIEW <path> · verdict …` | review done: `ship` or `fix-first` |
-| `TAMPERED …` | git config or hooks changed during the job; see [Git safety](#git-safety) |
+| `REVIEW chat: review <diff.patch> …` | `--review chat` only, and only when files changed: a reminder to review the diff yourself |
+| `TAMPERED …` | git files changed during the job; see [Git safety](#git-safety) |
 
-Exit codes: `0` finished, `3` needs-help or timeout (or git files changed), `4` stopped, cancelled
-or failed, `1` runner error, `2` bad arguments.
+Exit codes of `run`:
+
+| Code | Meaning |
+|---|---|
+| `0` | finished |
+| `1` | runner error, including `agy` or `claude` not starting |
+| `2` | bad arguments or values (checked before a job folder is made) |
+| `3` | needs help, timeout, or git files changed |
+| `4` | stopped, cancelled, or failed without a runner error |
+
+Other commands: `check` exits `0` allow, `10` ask, `11` deny, `2` for an empty command or a folder
+that does not exist. `update --check` exits `0` when up to date and `10` when an update is
+available. `say` and `stop` exit `2` when there is no running job, or several and no `--job`. Any
+command exits `2` for a bad flag or value or an unknown command, and `1` for any other error.
+`-h` and `--help` print help and exit `0`.
 
 ## During a job
 
 From another terminal:
 
 ```sh
-gemini-runner say "Use tick boxes, not switches."   # message for Gemini (the latest job by default)
+gemini-runner jobs                                  # running jobs (marked *) and the last 24 hours; --all lists every job
+gemini-runner say "Use tick boxes, not switches."   # message for the running job
 gemini-runner say --job <id or folder> "..."        # a specific job
-gemini-runner status                                # state, tokens, time, counts (status.json)
+gemini-runner status                                # one-screen summary of the newest job
+gemini-runner status --job <id> --json              # the raw status.json
 gemini-runner stop                                  # cancel the turn and end the job
 ```
+
+`say` and `stop` only act on a job that is **running** (its status says `starting` or `running`
+and the runner process is alive). With no `--job`:
+
+- one running job: it is used;
+- no running job: the command says so, names the newest job and its state, and exits 2, so a
+  message is never queued for a job that has ended;
+- several running jobs: the command lists them and exits 2. Name one with `--job`.
+
+`--job` takes a job ID (the folder name), a folder path, or `latest`. A job whose runner was killed
+shows as `stale` in `jobs` and `status`.
+
+`say` and `check` take flags before or after the text. To send text that contains a flag name, put
+`--` first: `gemini-runner say -- "--job is a word"`.
+
+`status` prints the job, its state, folder, model, elapsed time, prompts, tokens, permission
+counts (allowed, denied, asked, judge cost), the review verdict and the report paths. `--json`
+prints the job folder and the raw `status.json` instead.
 
 Ctrl+C in the terminal running the job also stops it.
 
@@ -65,19 +106,24 @@ Each command line Gemini asks to run gets one of three answers:
 - **Deny** (always refused, whoever asks): git commands that change history, branches or config
   (commit, push, reset, checkout, stash, …); publishing and uploads (`npm publish`, `docker push`,
   `gh release`, `curl -d`, `scp`, …); Antigravity's own settings file and
-  `--dangerously-skip-permissions`; ending processes by name; system changes (registry, firewall,
+  `--dangerously-skip-permissions`; ending processes by name; writing agy's own config in the
+  project (below); system changes (registry, firewall,
   execution policy, `sudo`/`runas`); global installs (`npm i -g`, `go install`, `cargo install`,
   `winget install`, …).
 - **Allow** without asking, only when the whole line is *plain* and every part is on the safe list.
   Plain means: ASCII; letters, digits, spaces and `_-./\:=+*` (no comma: PowerShell makes arrays
   with it); separators `;`, `&&`, `||`, `|`;
   redirects only `2>&1` or `> $null`; no quotes, braces, parentheses, `$`, `@`, `#` or `~`. Every
-  path-like argument must be inside the project folder (or an `--add-dir` folder) and not under
-  `.git`. The safe list is build, test and format tools only: `go build/test/vet/fmt`, `gofmt`,
-  `staticcheck`, `golangci-lint run`, `cargo build/test/check/clippy/fmt`,
-  `npm/pnpm/yarn test` and `run build/test/lint/typecheck/check`, a restricted `pytest`, read-only
-  git (`status`, `diff`, `log`, `show`, `ls-files`, `rev-parse`, `blame`, `describe`), and the
-  pipeline filters `Select-String <word>` and `Select-Object -First/-Last N`. Paths are checked from
+  path-like argument must be inside the project folder (or an `--add-dir` folder), not under
+  `.git`, and not in agy's own config. The safe list is build, test, format and read-only tools:
+  `go build/test/vet/fmt/version/doc`, `go env` (reading only), `go mod tidy/verify/why/graph`,
+  `gofmt`, `staticcheck`, `golangci-lint run`,
+  `cargo build/test/check/clippy/fmt/tree/metadata`, `npm/pnpm/yarn test` and
+  `run build/test/lint/typecheck/check`, a restricted `pytest`, read-only git (`status`, `diff`,
+  `log`, `show`, `ls-files`, `rev-parse`, `blame`, `describe`), `pwd` / `Get-Location`, and the
+  pipeline filters `Select-String <word>`, `Select-Object -First/-Last N` and `Out-Null`. Note
+  that `go mod tidy` can download modules and rewrite `go.mod` and `go.sum`, and that
+  these tools run project code (see [Limits](#limits)). Paths are checked from
   the folder each part runs in (after any `cd`), and a path through a symlink or junction counts as
   outside. On Linux and macOS a `\` (the shell's escape character) makes a line not plain. A part
   is asked instead of allowed when it runs in, or names a path through, a folder the runner does not
@@ -89,7 +135,8 @@ Each command line Gemini asks to run gets one of three answers:
   redirect needs no space before it (`go>$null test …` runs `go test …`).
 - **Ask** everything else. By default the judge is a tool-less `claude -p` call (Sonnet, low effort;
   about 5 s and \$0.01). It answers allow, deny, or "instead" with an instruction such as "run only
-  `go test ./internal/x/`". No answer within 90 s counts as deny.
+  `go test ./internal/x/`". No answer in time counts as deny: the limit is 90 s for the Claude
+  judge and 30 minutes for `--ask file`, unless you set `--ask-timeout` or `ask.timeoutSeconds`.
 
 There are deliberately **no shell readers** (`cat`, `ls`, `Get-Content`, `rg`, …) on the safe list:
 their arguments can point outside the project in ways a text check cannot follow. Gemini reads,
@@ -123,14 +170,14 @@ gemini-runner check --folder path/to/project --ask "go run ."   # also ask the j
 | `--deny REGEX` | | extra deny pattern, matched anywhere in the line (repeatable) |
 | `--add-dir DIR` | | another folder Gemini may use; counts as inside the project (repeatable) |
 | `--ask` | `claude` | `file` (you answer, below) or `deny` (refuse everything off the safe list) |
-| `--ask-model`, `--ask-timeout` | `sonnet`, `90` s | |
-| `--review` | `claude` | `chat` (no review; prints a reminder to review `diff.patch` yourself) or `none` |
+| `--ask-model`, `--ask-timeout` | `sonnet`, `90` s (`1800` s with `--ask file`) | the timeout is how long an answer may take before it counts as deny; set it to override either default |
+| `--review` | `claude` | `chat` (no review; prints a reminder to review `diff.patch` yourself when files changed) or `none` |
 | `--review-model` | `opus` | |
 | `--surface` | `config` | after Gemini changes build or tool config, ask the judge (with the diff) before safe commands; `tests` also counts test files; `off` |
 | `--timeout` | `90` min | then the turn is cancelled and the state is `timeout` |
-| `--mode` | `accept-edits` | best left alone: `default` makes every file edit a question too |
+| `--mode` | `default` | `default`: every file write is checked by the runner. `accept-edits`: workspace writes are **not** checked (a warning prints). `plan` is accepted too. `auto` is refused. |
 | `--jobs-dir DIR` | user cache folder | where job folders go |
-| `--config FILE` | see below | |
+| `--config FILE` | your user config folder (see [Config file](#config-file)) | |
 
 Safe patterns added with `--safe` or `extraSafe` are still only checked after the line passes the
 "plain" test above, and path arguments still have to be inside the project.
@@ -138,7 +185,8 @@ Safe patterns added with `--safe` or `extraSafe` are still only checked after th
 ## Answering questions yourself
 
 With `--ask file`, each question is written to `<job>/questions/q001.json` and announced with a
-`QUESTION` line. Answer before the time limit:
+`QUESTION` line. Answer before the time limit (30 minutes unless you set `--ask-timeout`; after that the question
+counts as deny):
 
 ```sh
 gemini-runner answer --id q001 --decision allow --reason "regenerating the parser is part of the task"
@@ -171,15 +219,16 @@ up to date automatically unless you override `rules`). See
 
 | Key | Default |
 |---|---|
-| `model`, `effort`, `mode` | `gemini-4-neon`, `medium`, `accept-edits` |
+| `model`, `effort`, `mode` | `gemini-4-neon`, `medium`, `default` |
 | `agyExe` | `agy` on PATH (on Windows, `%LOCALAPPDATA%\agy\bin\agy.exe` first) |
 | `jobsDir` | `<user cache folder>/gemini-runner/jobs` |
 | `jobTimeoutMinutes`, `maxDenies`, `maxRedirects` | `90`, `8`, `20` |
 | `surfaceCheck` | `config` (also `tests`, `off`) |
-| `ask.via`, `ask.model`, `ask.effort`, `ask.timeoutSeconds`, `ask.claudeExe` | `claude`, `sonnet`, `low`, `90`, `claude` |
+| `ask.via`, `ask.model`, `ask.effort`, `ask.timeoutSeconds`, `ask.claudeExe` | `claude`, `sonnet`, `low`, `90` (`1800` when `ask.via` is `file` and you did not set it), `claude` |
 | `review.via`, `review.model`, `review.effort`, `review.timeoutMinutes` | `claude`, `opus`, `medium`, `15` |
 | `extraSafe`, `extraDeny` | `[]` — regexes added on top of the built-in lists (e.g. `["make (test\|build)"]`) |
 | `rules.safe`, `rules.deny`, `rules.askIf` | the built-in lists; setting these **replaces** them, so prefer `extraSafe`/`extraDeny` |
+| `rules.agentConfigEdits` | `deny`; `ask` sends writes to agy's own config to the judge instead (see [agy's own config](#agys-own-config)) |
 
 ## The job folder
 
@@ -193,7 +242,7 @@ Each job gets `<jobs dir>/<date-time-name>/`:
 | `acp.jsonl` | every raw protocol message to and from `agy` |
 | `transcript.md` | everything Gemini said, by prompt |
 | `final.md` | Gemini's last reply (its closing report) |
-| `baseline.json` | the git state at the start |
+| `baseline.json` | the git state at the start, and hashes of agy's own config files |
 | `diff.patch` | everything that changed since the start |
 | `report.md` | summary: tokens, time, files changed (and gitignored files written), every command and its decision, costs |
 | `review.md` | the Claude review, ending in `VERDICT: ship` or `VERDICT: fix-first` |
@@ -211,7 +260,8 @@ At the start the runner also hashes the repository's `config`, `config.worktree`
 diff), and the same files of any repository nested inside the project (submodules, vendored repos).
 It checks them on every request and after every tool call. If any of them changes, every further
 request is denied, the job ends as `needs-help`, and the runner runs no git and no review afterwards;
-`report.md` says which files changed.
+`report.md` says which files changed. The same check watches agy's own config files; see
+[agy's own config](#agys-own-config).
 
 A command is denied when any part of it would run inside a git repository made during the job (a
 `.git` file or folder that was not there at the start, found in the part's folder or any folder
@@ -223,6 +273,32 @@ The runner's own git calls run with fsmonitor, hooks, external diff and textconv
 optional locks (so an editor's git integration is not disturbed), and diff with `--text` (so a
 `.gitattributes` line cannot hide a file's contents). Gitignored files written during the job
 (`node_modules`, build output) are not in the patch; `report.md` lists them by name.
+
+## agy's own config
+
+agy reads its own configuration from the project: hooks, rules, skills and plugins from folders
+named `.agents`, `.agent`, `_agents` or `_agent`, and context from `GEMINI.md` and `AGENTS.md`.
+A `hooks.json` there makes agy run a command of its choice on its next tool call, with no
+permission request to the runner (measured on agy 1.5.22: Gemini wrote one in `accept-edits` mode
+and the hook ran before the next command was even asked about). The policy therefore guards these
+paths:
+
+- **A write to one is denied.** That is the default (`rules.agentConfigEdits`: `deny`). Set it to
+  `ask` to send such writes to the judge instead.
+- **They count as outside the project for commands.** A command that names one is not allowed
+  without asking, and a delete there is denied. This also covers `--add-dir` folders.
+- **They are checked for changes.** At the start the runner hashes these files in the project (not
+  inside dependency folders such as `node_modules`), and the same names in each folder above the
+  project up to the repository top, which agy also reads. On every request and after every tool
+  call it compares. A file added, changed or removed halts the job like a git-file change: every
+  further request is denied and the job ends as `needs-help` (exit 3). The `HALT` line names the
+  files.
+- **Hooks that were there before the job** print a `WARNING` at job start, because their commands
+  run without asking the runner. Remove them, or run the job in a copy of the project, if you do
+  not trust them.
+
+This covers the project's folders only. A write anywhere else outside the project is denied by the
+ordinary outside-the-project rule.
 
 ## Using it from a Claude Code chat
 
@@ -236,8 +312,9 @@ gemini-runner setup-claude
 ```
 
 That writes `~/.claude/skills/gemini-runner/SKILL.md` so Claude Code knows how to write a task
-file, start `gemini-runner run` in the background, watch its output, steer it with
-`gemini-runner say`, and read `report.md`, `review.md`, and `diff.patch` before committing.
+file, check risky commands with `gemini-runner check`, start `gemini-runner run` in the background,
+watch its output, steer it with `gemini-runner say --job <folder>`, relay `--ask file` questions to
+you, and read `report.md`, `review.md`, and `diff.patch` before committing.
 
 You can also add a short line in your `CLAUDE.md` telling Claude when to use it proactively, for
 example: *"For well-defined coding tasks, delegate to Gemini via the `gemini-runner` skill and

@@ -1,6 +1,8 @@
 // Package config holds the runner's settings: built-in defaults, overridden by
-// a JSON file (%APPDATA%/gemini-runner/config.json or --config), overridden by
-// command-line flags.
+// a JSON file (gemini-runner/config.json in the user config folder, or
+// --config), overridden by command-line flags. The user config folder is
+// %APPDATA% on Windows, ~/Library/Application Support on macOS and
+// $XDG_CONFIG_HOME or ~/.config on Linux.
 package config
 
 import (
@@ -24,7 +26,17 @@ type Ask struct {
 	TimeoutSeconds int    `json:"timeoutSeconds"`
 	// ClaudeExe is the claude CLI to run for Via "claude".
 	ClaudeExe string `json:"claudeExe"`
+	// TimeoutSet is true when the user chose TimeoutSeconds (config file or
+	// --ask-timeout). Without it, Finish picks a default that suits Via.
+	TimeoutSet bool `json:"-"`
 }
+
+// Default answer waits: a tool-less claude call answers in seconds; a person
+// answering a question file may take much longer.
+const (
+	DefaultClaudeAskSeconds = 90
+	DefaultFileAskSeconds   = 30 * 60
+)
 
 // Review says how the finished job is reviewed.
 type Review struct {
@@ -164,7 +176,7 @@ func Default() Config {
 		AgyExe:            "",
 		Model:             "gemini-4-neon",
 		Effort:            "medium",
-		Mode:              "accept-edits",
+		Mode:              "default",
 		JobsDir:           "",
 		JobTimeoutMinutes: 90,
 		MaxDenies:         8,
@@ -174,7 +186,7 @@ func Default() Config {
 			Via:            "claude",
 			Model:          "sonnet",
 			Effort:         "low",
-			TimeoutSeconds: 90,
+			TimeoutSeconds: DefaultClaudeAskSeconds,
 			ClaudeExe:      "claude",
 		},
 		Review: Review{Via: "claude", Model: "opus", Effort: "medium", TimeoutMinutes: 15},
@@ -183,7 +195,9 @@ func Default() Config {
 	}
 }
 
-// DefaultPath is %APPDATA%/gemini-runner/config.json.
+// DefaultPath is gemini-runner/config.json inside os.UserConfigDir: under
+// %APPDATA% on Windows, ~/Library/Application Support on macOS, and
+// $XDG_CONFIG_HOME or ~/.config on Linux.
 func DefaultPath() string {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -210,6 +224,15 @@ func Load(path string) (Config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return c, err
 	}
+	// a pointer tells "not in the file" from "set to 0"
+	var probe struct {
+		Ask struct {
+			TimeoutSeconds *int `json:"timeoutSeconds"`
+		} `json:"ask"`
+	}
+	if json.Unmarshal(b, &probe) == nil && probe.Ask.TimeoutSeconds != nil && c.Ask.TimeoutSeconds > 0 {
+		c.Ask.TimeoutSet = true
+	}
 	return c, nil
 }
 
@@ -233,6 +256,15 @@ func resolveShim(exe string) string {
 
 // Finish fills derived values: extra rules, the agy path and the jobs folder.
 func (c *Config) Finish() {
+	if c.Ask.TimeoutSeconds <= 0 {
+		c.Ask.TimeoutSeconds = DefaultClaudeAskSeconds
+		c.Ask.TimeoutSet = false
+	}
+	// a person answers a question file: unless the user chose a wait, give
+	// them the long default instead of the claude one
+	if c.Ask.Via == "file" && !c.Ask.TimeoutSet && c.Ask.TimeoutSeconds == DefaultClaudeAskSeconds {
+		c.Ask.TimeoutSeconds = DefaultFileAskSeconds
+	}
 	c.Rules.Safe = append(c.Rules.Safe, c.ExtraSafe...)
 	c.Rules.Deny = append(c.Rules.Deny, c.ExtraDeny...)
 	if c.AgyExe == "" {

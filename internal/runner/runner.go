@@ -620,7 +620,7 @@ func (r *run) checkGuard() string {
 	if len(changed) == 0 {
 		return ""
 	}
-	why := "git files changed during the job: " + strings.Join(changed, ", ")
+	why := "git or agy config files changed during the job: " + strings.Join(changed, ", ")
 	r.mu.Lock()
 	first := r.halt == ""
 	if first {

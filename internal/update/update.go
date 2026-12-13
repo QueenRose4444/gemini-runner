@@ -53,8 +53,10 @@ type Result struct {
 	Updated  bool
 	UpToDate bool
 	Newer    bool // the running build is newer than Latest; nothing was installed
-	DevBuild bool // the running version is not a release version (installed only with --force or --version)
-	ExePath  string
+	// Available: with CheckOnly, a newer release exists (not installed).
+	Available bool
+	DevBuild  bool // the running version is not a release version (installed only with --force or --version)
+	ExePath   string
 }
 
 type release struct {
@@ -304,6 +306,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		}
 	}
 	if o.CheckOnly {
+		res.Available = true
 		fmt.Fprintf(o.Out, "Update available: %s -> %s\n", o.CurrentVersion, rel.TagName)
 		fmt.Fprintf(o.Out, "Run \"gemini-runner update\" to install it.\n")
 		return res, nil
