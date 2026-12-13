@@ -4,6 +4,11 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## [Unreleased]
 
+### Added
+
+- docs/usage.md "Choosing a model" and a line in the Claude skill: which model and effort to use
+  for small, normal and hard jobs, with the same-price alternatives.
+
 ### Fixed
 
 - install.ps1 runs inside a script block (nothing stays set in your PowerShell window), adds its

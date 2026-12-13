@@ -53,7 +53,10 @@ gemini-runner run \
 Useful flags (override the user's `config.json` for one job):
 
 - `--model gemini-4-neon` (or `gemini-4-carbon`, `gemini-4-hydrogen`, or any model `agy` offers)
-- `--effort low|medium|high|xhigh|max` (`low` is plenty for small, clear fixes)
+- `--effort low|medium|high|xhigh|max`. A rough guide: `gemini-4-neon low` for small, clear fixes
+  (about the cost of `gemini-4-hydrogen medium`), `neon medium` (the default) for normal tasks
+  (about `hydrogen high`), `neon high` for hard bugs and changes across many files (about twice the
+  cost and time of medium), `neon xhigh` only after `high` has failed
 - `--safe "<regex>"` — allow an extra project-local build/test command segment for this job (repeatable)
 - `--add-dir "/other/dir"` — extra folder Gemini may read/write (repeatable)
 - `--ask gemini-then-claude|claude|gemini|file|deny` — default is `gemini-then-claude`: a quick

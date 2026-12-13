@@ -239,6 +239,24 @@ gemini-runner check --folder path/to/project --ask "go run ."   # also ask the j
 Safe patterns added with `--safe` or `extraSafe` are still only checked after the line passes the
 "plain" test above, and path arguments still have to be inside the project.
 
+## Choosing a model
+
+The default, `gemini-4-neon` at `medium` effort, suits most jobs. A rough guide, from the
+[Artificial Analysis](https://artificialanalysis.ai/) agentic coding results:
+
+| Job | `--model` and `--effort` | Same price | Cost and time per task |
+|---|---|---|---|
+| Small, clear fix, rename, boilerplate | `gemini-4-neon` `low` | `gemini-4-hydrogen` `medium` | about $0.85, 3 min |
+| Normal task (the default) | `gemini-4-neon` `medium` | `gemini-4-hydrogen` `high` | about $1.90, 7 min |
+| Hard bug, change across many files | `gemini-4-neon` `high` | | about $3.70, 12 min |
+| Only after `high` has failed | `gemini-4-neon` `xhigh` | | 1.7 times `high`, a little better |
+| Review turn (`review --by gemini`) | the job's own model | | |
+
+The costs are Artificial Analysis's API-price estimates for one of its benchmark tasks; through
+`agy` they come out of your plan's quota rather than dollars, but their relative size holds. The
+"same price" model scores about the same as the pick at that price. The judge is separate: it
+defaults to `gemini-4-hydrogen` at `low` (see below).
+
 ## The judge
 
 A command that is not on the safe list, and not denied, goes to a judge. `--ask` (or `ask.via`) picks it:
