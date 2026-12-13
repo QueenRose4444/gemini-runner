@@ -6,7 +6,7 @@ bundled skill) or by hand. It needs two other command-line tools to do its job:
 
 | Tool | What it is used for | Required? |
 |---|---|---|
-| **Antigravity CLI** (`agy`) | runs Gemini, the agent that does the work | yes; tested with 1.5.22 |
+| **Antigravity CLI** (`agy`) | runs Gemini, the agent that does the work | yes; tested with 1.5.22 and 1.5.30 |
 | **Claude Code** (`claude`) | the judge for unusual commands, and the end-of-job review | yes with the default settings (see [Without Claude](#without-claude)); a recent version, see below |
 | **git** | the diff of what changed, and the git safety checks | strongly recommended; the project folder should be a git repository |
 | **Go** 1.27 or newer | only to build from source or use `go install` | no |

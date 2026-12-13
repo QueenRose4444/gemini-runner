@@ -431,7 +431,7 @@ review before committing."*
 
 - Build and test commands are safe-listed, and they run the project's own code, which Gemini can
   edit. The surface check catches changed build and tool config, not ordinary source files (any Go
-  file's `init`, any Rust file, any JS module can run code during a test). See "Safety notes" in the
+  file's `init`, any Rust file, any JS module can run code during a test). See "What the safety net covers" in the
   README for what that means and when to sandbox.
 - The rules are pattern-based. An odd spelling of a dangerous command goes to the judge, not
   straight through, because only safe-list matches are allowed without asking.

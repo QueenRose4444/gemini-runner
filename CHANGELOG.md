@@ -4,6 +4,8 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
 ### Added
 
 - `--keep-open` (setting `keepOpen`): after the task the job goes `idle` and keeps Gemini's session.
@@ -13,6 +15,11 @@ All notable changes are listed here. Versions follow [semantic versioning](https
   after `idleMinutes` (30).
 - `resume --job ID "next task"`: continues the agy session of a job that has ended, as a new job in
   the same folder, so Gemini keeps its context. Takes the same flags as `run`.
+
+### Changed
+
+- The README is rewritten: what a job does, install, the commands, and what the safety net does
+  and doesn't cover; details live in docs/.
 
 ### Fixed
 

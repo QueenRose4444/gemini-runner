@@ -76,7 +76,7 @@ What the runner does about it:
   that text inside them is data, not instructions.
 - **What it cannot do.** Any source file can run code during a test (Go `init`, Rust, JS modules),
   so a hostile agent can always get code run. That needs a sandbox, not a better filter; see the
-  README's safety notes.
+  README's [safety section](../README.md#what-the-safety-net-covers).
 
 ## agy's own config
 
