@@ -89,13 +89,29 @@ same code and the unit tests pass, but it has not been run on real jobs there ye
 
 ## Safety notes
 
+**What it protects against.** gemini-runner catches *honest mistakes*: Gemini running `git push`,
+deleting outside the project, or reaching for a command it shouldn't. It does that well.
+
+**What it does not protect against.** A Gemini that is misbehaving or has been prompt-injected (by
+a README, an issue or a web page it read) can get around the rules, because the commands it is
+allowed to run (`go test`, `npm test`, `cargo build`, `pytest`) run the project's own code, and
+Gemini can edit that code. No check on command text can close that. If you need protection from a
+hostile agent, run `agy` where it can't do damage: Windows Sandbox, a separate low-privilege user
+that can't read your profile or git credentials, or a container or VM with only the project mounted.
+
+What narrows the gap:
+
+- Once Gemini changes a build, test or tool-config file (`package.json`, `.cargo/config.toml`,
+  `conftest.py`, `go.mod`, `Makefile`, …), safe-listed commands go to the judge **with the diff of
+  those files** instead of running at once (`surfaceCheck`: `config` by default, `tests` to include
+  test files, `off`).
+- Git won't run from a git repository made during the job, and the git files of the project's
+  repository (and of repositories nested in it) are watched; a change stops the job.
+- Everything Gemini wrote is marked as untrusted text in the judge's prompt.
+- The review is told to treat changed test, build and script files with suspicion, but read
+  `review.md` and `diff.patch` before you commit: the review happens after those files have run.
 - Gemini can edit any file inside the project folder (that is the point). Use git, so the diff and
   your own undo are one command away.
-- Build and test commands run the project's own code, which Gemini can edit. The review is told to
-  treat changed test, build and script files with suspicion, but read `review.md` and `diff.patch`
-  before you commit.
-- The rules are pattern-based. Only very plain command lines of known build and test tools are
-  allowed without asking; everything unusual goes to the judge, not straight through.
 
 ## License
 

@@ -56,7 +56,7 @@ The first output line is `JOB <job-folder>`, followed by one timestamped line pe
 - `END <state> …` — Gemini finished (`finished`, `needs-help`, `timeout`, `stopped`, `cancelled`, `failed`)
 - `REPORT <path>` — `report.md` written
 - `REVIEW <path> · verdict ship|fix-first …` — review finished
-- `TAMPERED …` — `.git` config/hooks changed during the job; stop and inspect manually before running any git commands
+- `TAMPERED …` / `HALT git files changed …` — `.git` config/hooks (the project's or a nested repository's) changed during the job; stop and inspect manually before running any git commands
 
 While the job is running you can steer or stop it from another command:
 
@@ -73,5 +73,5 @@ When the job exits:
 1. Check the exit code (`0` finished, `3` needs-help/timeout/tampered, `4` stopped/cancelled/failed, `1` runner error).
 2. Read `<job-folder>/report.md`, `<job-folder>/review.md` (if generated), and `<job-folder>/diff.patch`.
 3. Verify the changes match the task (especially any edited tests, build scripts, or config files).
-4. If the verdict is `fix-first` or something is off, either fix it directly or run a follow-up job.
+4. Treat the review's verdict as advice, not proof: the reviewer reads text Gemini wrote. If the verdict is `fix-first` or something is off, either fix it directly or run a follow-up job. Check the "Gitignored files written during the job" line in `report.md` too.
 5. Commit only once you are satisfied with the changes.

@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,6 +52,8 @@ type Result struct {
 	Latest   string
 	Updated  bool
 	UpToDate bool
+	Newer    bool // the running build is newer than Latest; nothing was installed
+	DevBuild bool // the running version is not a release version (installed only with --force or --version)
 	ExePath  string
 }
 
@@ -86,6 +89,128 @@ func SameVersion(a, b string) bool {
 	na := strings.TrimPrefix(strings.TrimSpace(a), "v")
 	nb := strings.TrimPrefix(strings.TrimSpace(b), "v")
 	return na != "" && na == nb
+}
+
+// CompareVersions compares two release versions by semantic versioning and
+// returns -1, 0 or +1 (a < b, a == b, a > b). ok is false when either side is
+// not MAJOR.MINOR.PATCH with an optional leading "v", "-prerelease" and
+// "+build" part, for example "dev", "" or "(devel)". Build metadata is
+// ignored. A prerelease is lower than its release. A Go pseudo-version such as
+// v0.0.0-20260101120000-abc123def456 parses like any other prerelease.
+func CompareVersions(a, b string) (cmp int, ok bool) {
+	va, okA := parseVersion(a)
+	vb, okB := parseVersion(b)
+	if !okA || !okB {
+		return 0, false
+	}
+	for i := range va.core {
+		if va.core[i] != vb.core[i] {
+			if va.core[i] < vb.core[i] {
+				return -1, true
+			}
+			return 1, true
+		}
+	}
+	switch {
+	case len(va.pre) == 0 && len(vb.pre) == 0:
+		return 0, true
+	case len(va.pre) == 0:
+		return 1, true
+	case len(vb.pre) == 0:
+		return -1, true
+	}
+	for i := 0; i < len(va.pre) && i < len(vb.pre); i++ {
+		if c := comparePre(va.pre[i], vb.pre[i]); c != 0 {
+			return c, true
+		}
+	}
+	switch {
+	case len(va.pre) < len(vb.pre):
+		return -1, true
+	case len(va.pre) > len(vb.pre):
+		return 1, true
+	}
+	return 0, true
+}
+
+type version struct {
+	core [3]uint64
+	pre  []string
+}
+
+func parseVersion(s string) (version, bool) {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "v")
+	if i := strings.IndexByte(s, '+'); i >= 0 {
+		s = s[:i]
+	}
+	var v version
+	core, pre, hasPre := strings.Cut(s, "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return v, false
+	}
+	for i, p := range parts {
+		if !isDigits(p) {
+			return v, false
+		}
+		n, err := strconv.ParseUint(p, 10, 64)
+		if err != nil {
+			return v, false
+		}
+		v.core[i] = n
+	}
+	if hasPre {
+		v.pre = strings.Split(pre, ".")
+		for _, id := range v.pre {
+			if id == "" || !isPreIdent(id) {
+				return version{}, false
+			}
+		}
+	}
+	return v, true
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isPreIdent(s string) bool {
+	for _, r := range s {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// comparePre compares two prerelease identifiers: numeric ones numerically,
+// and lower than alphanumeric ones; alphanumeric ones in ASCII order.
+func comparePre(a, b string) int {
+	na, nb := isDigits(a), isDigits(b)
+	switch {
+	case na && nb:
+		a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
+		if len(a) != len(b) { // no leading zeros left, so a longer number is larger
+			if len(a) < len(b) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	case na:
+		return -1
+	case nb:
+		return 1
+	}
+	return strings.Compare(a, b)
 }
 
 // CleanupOldExe removes a leftover "<exe>.old" left behind by a previous
@@ -141,10 +266,40 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		return Result{}, err
 	}
 	res := Result{Current: o.CurrentVersion, Latest: rel.TagName, ExePath: o.ExePath}
-	if SameVersion(o.CurrentVersion, rel.TagName) {
+	cmp, cmpOK := CompareVersions(o.CurrentVersion, rel.TagName)
+	switch {
+	case SameVersion(o.CurrentVersion, rel.TagName) || (cmpOK && cmp == 0):
 		res.UpToDate = true
 		if o.CheckOnly || !o.Force {
 			fmt.Fprintf(o.Out, "gemini-runner %s is already up to date.\n", rel.TagName)
+			return res, nil
+		}
+	case cmpOK && cmp > 0:
+		// Never step down to an older release unless asked: --force or --version.
+		res.Newer = true
+		if o.CheckOnly || !(o.Force || o.TargetVersion != "") {
+			fmt.Fprintf(o.Out, "This build (%s) is newer than the latest release (%s); nothing to update.\n", o.CurrentVersion, rel.TagName)
+			fmt.Fprintf(o.Out, "Run \"gemini-runner update --force\" to install %s anyway.\n", rel.TagName)
+			return res, nil
+		}
+	case !cmpOK:
+		// One side is not a release version: a development build ("dev",
+		// "(devel)", "") or a release tag that is not semver. Installed only
+		// when asked: --force, or --version naming the tag.
+		_, curOK := parseVersion(o.CurrentVersion)
+		res.DevBuild = !curOK
+		if o.CheckOnly || !(o.Force || o.TargetVersion != "") {
+			if curOK {
+				fmt.Fprintf(o.Out, "Release tag %s is not a version number, so it cannot be compared with this build (%s).\n", rel.TagName, o.CurrentVersion)
+				fmt.Fprintf(o.Out, "Run \"gemini-runner update --force\" to install %s anyway.\n", rel.TagName)
+				return res, nil
+			}
+			cur := o.CurrentVersion
+			if cur == "" {
+				cur = "dev"
+			}
+			fmt.Fprintf(o.Out, "This is a development build (%s), so it cannot be compared with release %s.\n", cur, rel.TagName)
+			fmt.Fprintf(o.Out, "Run \"gemini-runner update --force\" to replace it with %s.\n", rel.TagName)
 			return res, nil
 		}
 	}

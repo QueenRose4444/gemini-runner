@@ -7,8 +7,16 @@ import (
 	"syscall"
 )
 
-// Hide does nothing off Windows.
-func Hide(*exec.Cmd) {}
+// Hide makes the child its own process group leader, so KillTree can reach
+// everything it starts.
+func Hide(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
 
-// KillTree ends pid (children are not tracked off Windows).
-func KillTree(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) }
+// KillTree kills pid's whole process group, or just pid if that fails.
+func KillTree(pid int) error {
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err == nil {
+		return nil
+	}
+	return syscall.Kill(pid, syscall.SIGKILL)
+}

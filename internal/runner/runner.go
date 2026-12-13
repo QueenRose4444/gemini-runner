@@ -20,6 +20,7 @@ import (
 	"github.com/QueenRose4444/gemini-runner/internal/job"
 	"github.com/QueenRose4444/gemini-runner/internal/policy"
 	"github.com/QueenRose4444/gemini-runner/internal/proc"
+	"github.com/QueenRose4444/gemini-runner/internal/text"
 )
 
 // Options for one run.
@@ -32,8 +33,24 @@ type Options struct {
 	Asker   ask.Asker
 	// Guard lists repository files (git config, hooks) changed since the
 	// start; when it reports any, every request is denied and the job stops.
+	// It runs on every request and after every finished tool call.
 	Guard func() []string
+	// RepoCheck says why running git in a folder could be unsafe (a nested
+	// repository made during the job), or "". See policy.Policy.RepoCheck.
+	RepoCheck func(dir string) string
+	// Surface lists build, test or tool-config files changed since the start,
+	// with their diff and a key for the set of changes (review.Surface).
+	Surface func(maxDiff int) (files []string, diff, key string)
+	// Version is the runner's version, sent to agy.
+	Version string
 }
+
+// maxSurfaceDiff caps the diff shown to the judge.
+const maxSurfaceDiff = 8000
+
+// messagePrefix starts every message passed on from the inbox, whether it
+// arrives mid-turn or as a turn ends.
+const messagePrefix = "Message from the user or the orchestrating chat:\n"
 
 // Preamble goes before the task so Gemini knows how refusals work.
 const Preamble = `[gemini-runner] You are working unattended. Every shell command you run is checked first: plain build and test commands (go, cargo, npm test/run, pytest, read-only git) run at once, others are reviewed, which is slower, and a refused command ends your turn; you will then get a message saying why and what to do instead. Do not commit, push, stash, reset or switch branches: Claude reviews and commits your work afterwards. Read, search and list files with your own file tools (view_file, grep_search, list_dir), not shell commands. Stay inside the project folder. When you are finished, end with a short report: what you changed (files), what you ran and its result, and anything left undone.
@@ -64,8 +81,12 @@ type run struct {
 	recent    []string
 	followups []string
 	denies    int
-	tooMany   bool
-	halt      string // a reason to end the job at the next turn end
+	redirects int
+	tooMany   string          // why the job ends at the next turn end
+	approved  map[string]bool // surface key + action -> the judge allowed it
+	ended     bool            // the job loop is over: late requests are refused
+	inflight  sync.WaitGroup  // permission requests being answered
+	halt      string          // a reason to end the job at the next turn end
 	qn        int
 	askCost   float64
 }
@@ -73,14 +94,27 @@ type run struct {
 // Run runs the job to the end and returns its final state.
 func Run(ctx context.Context, o Options) (job.Status, error) {
 	r := &run{o: o, j: o.Job, results: make(chan promptResult, 8),
-		labels: map[int]string{}, texts: map[int]*strings.Builder{}}
+		labels: map[int]string{}, texts: map[int]*strings.Builder{}, approved: map[string]bool{}}
 	roots := append([]string{o.Folder}, o.AddDirs...)
 	pol, err := policy.New(o.Cfg.Rules, roots)
 	if err != nil {
 		return r.j.Snapshot(), err
 	}
+	pol.RepoCheck = o.RepoCheck
 	r.pol = pol
 	err = r.main(ctx)
+	r.mu.Lock()
+	r.ended = true
+	r.mu.Unlock()
+	// a request still waiting on the judge ends with the job's context
+	// (the claude call is killed); wait for it so it does not write after END
+	done := make(chan struct{})
+	go func() { r.inflight.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		r.j.Event("inflight-timeout", nil)
+	}
 	if err != nil {
 		r.j.Update(func(s *job.Status) {
 			if s.State == "running" || s.State == "starting" {
@@ -92,10 +126,13 @@ func Run(ctx context.Context, o Options) (job.Status, error) {
 		})
 	}
 	r.writeTexts()
+	r.mu.Lock()
+	cost := r.askCost
+	r.mu.Unlock()
 	r.j.Update(func(s *job.Status) {
 		s.Ended = time.Now()
-		if r.askCost > 0 {
-			s.Permissions.AskedCost = fmt.Sprintf("$%.4f", r.askCost)
+		if cost > 0 {
+			s.Permissions.AskedCost = fmt.Sprintf("$%.4f", cost)
 		}
 	})
 	st := r.j.Snapshot()
@@ -135,7 +172,9 @@ func (r *run) main(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("start agy: %w", err)
 	}
+	r.mu.Lock()
 	r.client = client
+	r.mu.Unlock()
 	defer r.shutdown()
 	r.j.Update(func(s *job.Status) { s.AgyPID = client.PID() })
 	r.j.Say("agy acp started (pid %d) in %s", client.PID(), r.o.Folder)
@@ -148,7 +187,7 @@ func (r *run) main(ctx context.Context) error {
 	if err := client.Call(setup, "initialize", map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": map[string]any{"fs": map[string]bool{"readTextFile": false, "writeTextFile": false}, "terminal": false},
-		"clientInfo":         map[string]string{"name": "gemini-runner", "version": "0.1.0"},
+		"clientInfo":         map[string]string{"name": "gemini-runner", "version": orDev(r.o.Version)},
 	}, &init); err != nil {
 		return fmt.Errorf("initialize: %w", err)
 	}
@@ -158,7 +197,9 @@ func (r *run) main(ctx context.Context) error {
 	if err := client.Call(setup, "session/new", map[string]any{"cwd": r.o.Folder, "mcpServers": []any{}}, &sess); err != nil {
 		return fmt.Errorf("session/new: %w", err)
 	}
+	r.mu.Lock()
 	r.sid = sess.SessionID
+	r.mu.Unlock()
 	for _, kv := range [][2]string{{"model", c.Model}, {"thought_level", c.Effort}} {
 		if kv[1] == "" {
 			continue
@@ -202,7 +243,7 @@ func (r *run) main(ctx context.Context) error {
 		case <-inbox.C:
 			for _, it := range job.TakeInbox(r.j.Dir) {
 				if it.Stop {
-					r.j.Say("STOP requested")
+					r.j.Say("STOP requested%s", leftNote(it.Left))
 					r.stopTurn("stopped", "STOP file in inbox")
 					return nil
 				}
@@ -211,7 +252,7 @@ func (r *run) main(ctx context.Context) error {
 				}
 				r.j.Say("message → Gemini: %s", oneLine(it.Text, 120))
 				r.j.Event("message", map[string]any{"file": it.Name, "text": it.Text})
-				r.sendPrompt("message", it.Text)
+				r.sendPrompt("message", messagePrefix+it.Text)
 			}
 		case <-client.Done():
 			return fmt.Errorf("agy exited unexpectedly: %v", client.ExitErr())
@@ -228,6 +269,13 @@ func (r *run) main(ctx context.Context) error {
 
 // afterTurn handles the end of the latest prompt. done means the job is over.
 func (r *run) afterTurn(stop string) (done bool, err error) {
+	r.mu.Lock()
+	halt := r.halt
+	r.mu.Unlock()
+	if halt != "" {
+		r.j.Update(func(s *job.Status) { s.State = "needs-help"; s.Detail = halt })
+		return true, nil
+	}
 	switch stop {
 	case "end_turn":
 	case "cancelled":
@@ -239,30 +287,24 @@ func (r *run) afterTurn(stop string) (done bool, err error) {
 	}
 	r.mu.Lock()
 	tooMany := r.tooMany
-	halt := r.halt
 	fu := r.followups
 	r.followups = nil
 	r.mu.Unlock()
-	if halt != "" {
-		r.j.Update(func(s *job.Status) { s.State = "needs-help"; s.Detail = halt })
-		return true, nil
-	}
-	if tooMany {
-		r.j.Update(func(s *job.Status) {
-			s.State = "needs-help"
-			s.Detail = fmt.Sprintf("more than %d refused actions", r.o.Cfg.MaxDenies)
-		})
+	if tooMany != "" {
+		r.j.Update(func(s *job.Status) { s.State = "needs-help"; s.Detail = tooMany })
 		return true, nil
 	}
 	// messages that arrived as the turn ended go with the follow-ups
 	for _, it := range job.TakeInbox(r.j.Dir) {
 		if it.Stop {
+			r.j.Say("STOP requested%s", leftNote(it.Left))
 			r.j.Update(func(s *job.Status) { s.State = "stopped"; s.Detail = "STOP file in inbox" })
 			return true, nil
 		}
 		if it.Text != "" {
+			r.j.Say("message → Gemini: %s", oneLine(it.Text, 120))
 			r.j.Event("message", map[string]any{"file": it.Name, "text": it.Text})
-			fu = append(fu, "Message from Claude: "+it.Text)
+			fu = append(fu, messagePrefix+it.Text)
 		}
 	}
 	if len(fu) > 0 {
@@ -394,6 +436,9 @@ func (r *run) onNotify(method string, params json.RawMessage) {
 		r.mu.Unlock()
 	case "tool_call_update":
 		if u.Status == "completed" || u.Status == "failed" {
+			// a workspace write needs no permission, so the git files are
+			// checked again after every tool call, not only on requests
+			r.checkGuard()
 			r.j.Event("tool-"+u.Status, map[string]any{"id": u.ID, "name": u.Name, "title": u.Title,
 				"output": oneLine(string(u.Raw), 600)})
 			if u.Name != "" && !quietTools[u.Name] {
@@ -404,6 +449,14 @@ func (r *run) onNotify(method string, params json.RawMessage) {
 }
 
 func (r *run) onRequest(method string, params json.RawMessage) (any, *acp.RPCError) {
+	r.inflight.Add(1)
+	defer r.inflight.Done()
+	r.mu.Lock()
+	ended := r.ended
+	r.mu.Unlock()
+	if ended {
+		return map[string]any{"outcome": map[string]string{"outcome": "cancelled"}}, nil
+	}
 	if method != "session/request_permission" {
 		r.j.Event("unsupported-request", map[string]any{"method": method, "params": json.RawMessage(params)})
 		r.j.Say("agy asked for %s, which the runner does not support", method)
@@ -455,17 +508,43 @@ func (r *run) onRequest(method string, params json.RawMessage) (any, *acp.RPCErr
 		d = policy.Decision{Verdict: policy.Ask, Reason: "tool " + tc.Name + " (" + tc.Kind + ") needs a decision"}
 	}
 	start := time.Now()
-	if r.o.Guard != nil {
-		if changed := r.o.Guard(); len(changed) > 0 {
-			d = policy.Decision{Verdict: policy.Deny, Reason: "git files changed during the job: " + strings.Join(changed, ", ")}
-			r.mu.Lock()
-			r.halt = d.Reason
-			r.mu.Unlock()
+	if why := r.checkGuard(); why != "" {
+		d = policy.Decision{Verdict: policy.Deny, Reason: why}
+	}
+	// a command that runs project code runs build and test config the agent
+	// may have changed: once it has, the judge sees the change first (and a
+	// command asked anyway carries the change with it)
+	diff, approvalKey := "", ""
+	isExec := tc.Kind == "execute" || tc.Name == "run_command"
+	if isExec && d.Verdict != policy.Deny && action != "" && r.o.Surface != nil && r.pol.RunsCode(action) {
+		if files, dd, key := r.o.Surface(maxSurfaceDiff); len(files) > 0 {
+			changed := "build, test or tool-config files changed during the job: " + strings.Join(files, ", ")
+			switch d.Verdict {
+			case policy.Allow:
+				approvalKey = key + "\x00" + action
+				r.mu.Lock()
+				ok := r.approved[approvalKey]
+				r.mu.Unlock()
+				if ok {
+					d.Reason = "safe list (same command approved for these config changes)"
+				} else {
+					diff = dd
+					d = policy.Decision{Verdict: policy.Ask, Reason: "safe-listed, but " + changed}
+				}
+			case policy.Ask:
+				diff = dd
+				d.Reason += "; also " + changed
+			}
 		}
 	}
 	decision, reason, by, instead := string(d.Verdict), d.Reason, "policy", ""
 	if d.Verdict == policy.Ask {
-		decision, reason, by, instead = r.ask(tc.Kind, action, str("toolSummary"), d.Reason)
+		decision, reason, by, instead = r.ask(tc.Kind, action, str("toolSummary"), d.Reason, diff)
+		if decision == "allow" && approvalKey != "" {
+			r.mu.Lock()
+			r.approved[approvalKey] = true
+			r.mu.Unlock()
+		}
 	}
 	allow := decision == "allow"
 	ms := time.Since(start).Milliseconds()
@@ -475,10 +554,18 @@ func (r *run) onRequest(method string, params json.RawMessage) (any, *acp.RPCErr
 
 	r.mu.Lock()
 	if !allow {
-		r.denies++
-		if r.denies > r.o.Cfg.MaxDenies {
-			r.tooMany = true
+		// a "do this instead" is guidance, not a refusal: it has its own cap
+		if decision == "instead" {
+			r.redirects++
 		} else {
+			r.denies++
+		}
+		switch {
+		case r.denies > r.o.Cfg.MaxDenies:
+			r.tooMany = fmt.Sprintf("more than %d refused actions", r.o.Cfg.MaxDenies)
+		case r.o.Cfg.MaxRedirects > 0 && r.redirects > r.o.Cfg.MaxRedirects:
+			r.tooMany = fmt.Sprintf("more than %d actions redirected by the judge", r.o.Cfg.MaxRedirects)
+		default:
 			msg := fmt.Sprintf("The action `%s` was refused (%s).", oneLine(action, 300), reason)
 			if instead != "" {
 				msg += " Do this instead: " + instead + " Then carry on with the task."
@@ -523,8 +610,36 @@ func (r *run) onRequest(method string, params json.RawMessage) (any, *acp.RPCErr
 	return map[string]any{"outcome": map[string]string{"outcome": "selected", "optionId": opt}}, nil
 }
 
+// checkGuard runs the git-files guard. When files changed it records the
+// halt, cancels the running turn once, and returns the reason.
+func (r *run) checkGuard() string {
+	if r.o.Guard == nil {
+		return ""
+	}
+	changed := r.o.Guard()
+	if len(changed) == 0 {
+		return ""
+	}
+	why := "git files changed during the job: " + strings.Join(changed, ", ")
+	r.mu.Lock()
+	first := r.halt == ""
+	if first {
+		r.halt = why
+	}
+	client, sid := r.client, r.sid
+	r.mu.Unlock()
+	if first {
+		r.j.Say("HALT %s", why)
+		r.j.Event("halt", map[string]any{"reason": why})
+		if client != nil && sid != "" {
+			_ = client.Notify("session/cancel", map[string]any{"sessionId": sid})
+		}
+	}
+	return why
+}
+
 // ask gets a decision from the asker, denying on error or timeout.
-func (r *run) ask(kind, action, summary, why string) (decision, reason, by, instead string) {
+func (r *run) ask(kind, action, summary, why, diff string) (decision, reason, by, instead string) {
 	r.mu.Lock()
 	r.qn++
 	id := fmt.Sprintf("q%03d", r.qn)
@@ -534,19 +649,16 @@ func (r *run) ask(kind, action, summary, why string) (decision, reason, by, inst
 	ctx, cancel := context.WithTimeout(r.ctx, timeout)
 	defer cancel()
 	q := ask.Question{ID: id, Task: r.o.Task, Folder: r.o.Folder, Kind: kind, Action: action,
-		Summary: summary, Why: why, Recent: recent, Deadline: time.Now().Add(timeout).Format(time.RFC3339)}
+		Summary: summary, Why: why, Recent: recent, Diff: diff, Deadline: time.Now().Add(timeout).Format(time.RFC3339)}
 	r.j.Say("ASK %s %s: %s (%s)", id, kind, oneLine(action, 110), why)
 	a, err := r.o.Asker.Ask(ctx, q)
 	if err != nil {
 		return "deny", "no answer: " + oneLine(err.Error(), 200), "timeout/error", ""
 	}
-	if strings.HasPrefix(a.By, "claude") {
-		var cost float64
-		if _, e := fmt.Sscanf(a.By[strings.Index(a.By, "$")+1:], "%f", &cost); e == nil {
-			r.mu.Lock()
-			r.askCost += cost
-			r.mu.Unlock()
-		}
+	if a.Cost > 0 {
+		r.mu.Lock()
+		r.askCost += a.Cost
+		r.mu.Unlock()
 	}
 	switch a.Decision {
 	case "allow", "deny", "instead":
@@ -575,10 +687,18 @@ func (r *run) writeTexts() {
 	_ = r.j.WriteFile("final.md", last)
 }
 
-func oneLine(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > n {
-		return s[:n] + "…"
+func oneLine(s string, n int) string { return text.OneLine(s, n) }
+
+func orDev(v string) string {
+	if v == "" {
+		return "dev"
 	}
-	return s
+	return v
+}
+
+func leftNote(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d message(s) left unsent in inbox/)", n)
 }

@@ -4,6 +4,8 @@
   "mode": "accept-edits",
   "jobTimeoutMinutes": 90,
   "maxDenies": 8,
+  "maxRedirects": 20,
+  "surfaceCheck": "config",
   "ask": {
     "via": "claude",
     "model": "sonnet",

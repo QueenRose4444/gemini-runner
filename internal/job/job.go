@@ -12,6 +12,7 @@ package job
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -108,13 +109,34 @@ func Slug(s string) string {
 	return s
 }
 
+// maxCreateTries bounds the -2, -3, ... suffixes tried by Create.
+const maxCreateTries = 50
+
 // Create makes a new job folder under jobsDir. out receives one line per
 // notable event (the runner's stdout).
 func Create(jobsDir, name string, out io.Writer) (*Job, error) {
 	t0 := time.Now()
-	id := t0.Format("20060102-150405") + "-" + Slug(name)
-	dir := filepath.Join(jobsDir, id)
-	for _, sub := range []string{"", "inbox", "inbox/sent"} {
+	base := t0.Format("20060102-150405") + "-" + Slug(name)
+	if err := os.MkdirAll(jobsDir, 0o755); err != nil {
+		return nil, err
+	}
+	// os.Mkdir fails if the folder exists, so two jobs started in the same
+	// second with the same name never share one: the later gets -2, -3, ...
+	id, dir := base, ""
+	for n := 1; ; n++ {
+		if n > 1 {
+			id = fmt.Sprintf("%s-%d", base, n)
+		}
+		dir = filepath.Join(jobsDir, id)
+		err := os.Mkdir(dir, 0o755)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrExist) || n >= maxCreateTries {
+			return nil, err
+		}
+	}
+	for _, sub := range []string{"inbox", "inbox/sent"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 			return nil, err
 		}
@@ -220,10 +242,13 @@ type InboxItem struct {
 	Name string
 	Text string
 	Stop bool
+	// Left: on a STOP item, how many messages were left unsent in inbox/.
+	Left int
 }
 
 // TakeInbox returns waiting messages oldest first and moves them to
-// inbox/sent. A file named STOP asks the runner to end the job.
+// inbox/sent. A file named STOP asks the runner to end the job: then only
+// STOP is taken, and the messages beside it stay in inbox/ (never sent).
 func TakeInbox(dir string) []InboxItem {
 	inbox := filepath.Join(dir, "inbox")
 	ents, err := os.ReadDir(inbox)
@@ -238,6 +263,13 @@ func TakeInbox(dir string) []InboxItem {
 		names = append(names, e.Name())
 	}
 	sort.Strings(names)
+	for _, n := range names {
+		if n == "STOP" {
+			p := filepath.Join(inbox, n)
+			_ = os.Rename(p, filepath.Join(inbox, "sent", time.Now().Format("150405.000")+"-"+n))
+			return []InboxItem{{Path: p, Name: n, Stop: true, Left: len(names) - 1}}
+		}
+	}
 	var out []InboxItem
 	for _, n := range names {
 		p := filepath.Join(inbox, n)

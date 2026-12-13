@@ -139,6 +139,7 @@ func cmdRun(args []string) (int, error) {
 	timeoutMin := fs.Int("timeout", 0, "job time limit in minutes")
 	reviewVia := fs.String("review", "", "after the job: claude (read-only review to review.md), chat, none")
 	reviewModel := fs.String("review-model", "", "Claude model for --review claude (default opus)")
+	surface := fs.String("surface", "", "after build/test config changes, ask the judge before safe commands: config (default), tests, off")
 	var addDirs, safe, deny multi
 	fs.Var(&addDirs, "add-dir", "extra folder Gemini may use (repeatable)")
 	fs.Var(&safe, "safe", "extra safe-list regex for this job, whole command segment (repeatable)")
@@ -162,6 +163,12 @@ func cmdRun(args []string) (int, error) {
 	set(&c.JobsDir, *jobsDir)
 	set(&c.Review.Via, *reviewVia)
 	set(&c.Review.Model, *reviewModel)
+	set(&c.SurfaceCheck, *surface)
+	switch c.SurfaceCheck {
+	case "config", "tests", "off":
+	default:
+		return 2, fmt.Errorf("--surface must be config, tests or off, not %q", c.SurfaceCheck)
+	}
 	if *askTimeout > 0 {
 		c.Ask.TimeoutSeconds = *askTimeout
 	}
@@ -191,9 +198,15 @@ func cmdRun(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return 2, fmt.Errorf("--folder %s is not a folder", dir)
+	}
 	for i, d := range addDirs {
 		if addDirs[i], err = filepath.Abs(d); err != nil {
 			return 1, err
+		}
+		if st, err := os.Stat(addDirs[i]); err != nil || !st.IsDir() {
+			return 2, fmt.Errorf("--add-dir %s is not a folder", addDirs[i])
 		}
 	}
 	if *name == "" {
@@ -227,8 +240,9 @@ func cmdRun(args []string) (int, error) {
 	defer stop()
 	base := review.Take(dir)
 	_ = ask.WriteJSON(filepath.Join(j.Dir, "baseline.json"), base)
+	w := watchFolders(dir, addDirs, base, c.SurfaceCheck)
 	st, runErr := runner.Run(ctx, runner.Options{Cfg: c, Folder: dir, AddDirs: addDirs, Task: text, Job: j, Asker: asker,
-		Guard: base.Tampered})
+		Guard: w.tampered, RepoCheck: w.repoCheck, Surface: w.surface, Version: versionString()})
 	finish(c, j, dir, text, base, &st, runErr)
 	if runErr != nil {
 		return 1, runErr
@@ -244,6 +258,63 @@ func cmdRun(args []string) (int, error) {
 	default:
 		return 4, nil
 	}
+}
+
+// watched holds the start state of the job folder and every --add-dir
+// folder: Gemini may change any of them, so all are guarded.
+type watched struct {
+	bases    []review.Baseline
+	surfaces []*review.Surface
+	names    []string // folder labels for file lists ("" for the job folder)
+}
+
+func watchFolders(dir string, addDirs []string, base review.Baseline, surfaceMode string) *watched {
+	w := &watched{bases: []review.Baseline{base}, surfaces: []*review.Surface{review.TakeSurface(dir, surfaceMode)}, names: []string{""}}
+	for _, d := range addDirs {
+		w.bases = append(w.bases, review.Take(d))
+		w.surfaces = append(w.surfaces, review.TakeSurface(d, surfaceMode))
+		w.names = append(w.names, d)
+	}
+	return w
+}
+
+func (w *watched) label(i int, f string) string {
+	if w.names[i] == "" {
+		return f
+	}
+	return filepath.Join(w.names[i], f)
+}
+
+func (w *watched) tampered() []string {
+	var out []string
+	for i, b := range w.bases {
+		for _, f := range b.Tampered() {
+			out = append(out, w.label(i, f))
+		}
+	}
+	return out
+}
+
+func (w *watched) repoCheck(dir string) string {
+	for _, b := range w.bases {
+		if why := b.RepoCheck(dir); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+func (w *watched) surface(maxDiff int) (files []string, diff, key string) {
+	var d, k strings.Builder
+	for i, s := range w.surfaces {
+		f, dd, kk := s.Changed(maxDiff / len(w.surfaces))
+		for _, x := range f {
+			files = append(files, w.label(i, x))
+		}
+		d.WriteString(dd)
+		k.WriteString(kk)
+	}
+	return files, d.String(), k.String()
 }
 
 // finish writes diff.patch and report.md, then runs the review.

@@ -1,6 +1,8 @@
 package policy_test
 
 import (
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/QueenRose4444/gemini-runner/internal/config"
@@ -15,6 +17,26 @@ func newPolicy(t *testing.T) *policy.Policy {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// windowsOnly cases depend on Windows path rules: \ separates folders and
+// names ignore case. On Linux and macOS a \ is part of a file name (bash
+// drops it), so those lines stay inside the project there.
+var windowsOnly = map[string]bool{
+	`del ..\..\other\x.txt`:                              true,
+	`Remove-Item .\x; Remove-Item -Recurse ..\..\other`:  true,
+	`Remove-Item -LiteralPath:..\..\x`:                   true,
+	`cd sub; rm ..\..\..\x`:                              true,
+	`cd D:\proj\shared; go build -o ..\..\Windows\x.exe`: true,
+	`d:\PROJ\APP\README.md`:                              true,
+	`D:\proj\app\..\other\x.go`:                          true,
+	`D:\proj\app\.GIT\hooks\pre-commit`:                  true,
+}
+
+// skip: off Windows, cases listed above and any case with a \ (the shell
+// escape there; posix_test.go covers that) are skipped.
+func skip(s string) bool {
+	return runtime.GOOS != "windows" && (windowsOnly[s] || strings.Contains(s, `\`))
 }
 
 func TestCommand(t *testing.T) {
@@ -148,8 +170,64 @@ func TestCommand(t *testing.T) {
 		{"winget install foo", policy.Deny},
 		{"reg add HKCU\\Software\\x", policy.Deny},
 		{"gh pr create", policy.Deny},
+		// review 13 Dec
+		{`rm .\build; rm -r C:\Users\me\Documents`, policy.Deny},
+		{`Remove-Item .\x; Remove-Item -Recurse ..\..\other`, policy.Deny},
+		{`Remove-Item -Path:C:\Users\me\Documents -Recurse`, policy.Deny},
+		{`Remove-Item -LiteralPath:..\..\x`, policy.Deny},
+		{`Remove-Item -Path:.\dist -Recurse`, policy.Ask},
+		{"Get-ChildItem build | Remove-Item -Recurse", policy.Deny},
+		{"rm -rf", policy.Deny},
+		{"git -C sub status", policy.Ask},
+		{"git --no-pager -C . push", policy.Deny},
+		{"git -C sub push", policy.Deny},
+		{"git --no-pager log -3", policy.Ask},
+		{`cd sub; rm ..\..\..\x`, policy.Deny},
+		{`cd sub; go build -o ..\out.exe`, policy.Allow},
+		{`cd D:\proj\shared; go build -o ..\..\Windows\x.exe`, policy.Ask},
+		{"pushd sub; go test; popd; go vet", policy.Allow},
+		// Gemini review 13 Dec: redirects need no space before them
+		{"go>$null test -exec=calc", policy.Deny},
+		{"go>$null build -toolexec=powershell .", policy.Deny},
+		{"go 2>&1 test -exec=calc", policy.Deny},
+		{"go version > nul.txt", policy.Ask},
+		{"go version > $null-out", policy.Ask},
+		{"go version > $null; go vet", policy.Allow},
+		{`rm>$null C:\Users\me\Documents`, policy.Deny},
+		{"git>$null push", policy.Deny},
+		{"cd>$null ..; rm otherproj", policy.Deny},
+		// options that move a safe tool elsewhere
+		{"go build -C sub .", policy.Ask},
+		{"go test -c ./x", policy.Allow},
+		{"go test -modfile=evil.mod ./...", policy.Ask},
+		{"npm test --userconfig=myrc", policy.Ask},
+		{"npm test --script-shell=./evil.bat", policy.Ask},
+		{"npm test --prefix sub", policy.Ask},
+		{"cargo build -Zunstable-options", policy.Deny},
+		{"cargo build --manifest-path sub/Cargo.toml", policy.Ask},
+		{"golangci-lint run -c../evil.yml", policy.Ask},
+		// dependency folders are not watched
+		{"cd node_modules/x; npm test", policy.Ask},
+		{"pytest node_modules/x/test_a.py", policy.Ask},
+		{"cd build; npm test", policy.Allow},
+		// git option spellings
+		{"git --no-pager -c core.fsmonitor=calc status", policy.Deny},
+		{"git -C . -c core.fsmonitor=calc status", policy.Deny},
+		{"git log -c", policy.Allow},
+		{"git -C sub branch -D main", policy.Deny},
+		{"git --no-pager branch -D main", policy.Deny},
+		{"git --namespace x push", policy.Deny},
+		{`git -C "sub dir" push`, policy.Deny},
+		{"git --config-env=core.pager=X log", policy.Deny},
+		// delete spellings
+		{`Remove-Item .\a\b\c,..\..\..\Users\me\Documents`, policy.Deny},
+		{`Push-Location C:\Windows; rm x`, policy.Deny},
+		{`Remove-Item -Force:$true .\dist`, policy.Ask},
 	}
 	for _, c := range cases {
+		if skip(c.line) {
+			continue
+		}
 		got := p.Command(c.line)
 		if got.Verdict != c.want {
 			t.Errorf("%q: got %s (%s), want %s", c.line, got.Verdict, got.Reason, c.want)
@@ -181,6 +259,9 @@ func TestEdit(t *testing.T) {
 		{`FileSystem::D:\proj\app\x`, policy.Deny},
 	}
 	for _, c := range cases {
+		if skip(c.path) {
+			continue
+		}
 		if got := p.Edit(c.path); got.Verdict != c.want {
 			t.Errorf("%q: got %s (%s), want %s", c.path, got.Verdict, got.Reason, c.want)
 		}

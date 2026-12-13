@@ -115,6 +115,10 @@ On macOS, a downloaded binary may be blocked the first time ("cannot be opened b
 cannot be verified"). Clear the quarantine flag with `xattr -d com.apple.quarantine gemini-runner`,
 or use `go install` below, which builds it on your machine.
 
+To check a download, run `gh attestation verify <file> --repo QueenRose4444/gemini-runner`.
+The checksum file proves the download isn't corrupt. The attestation proves it was built by this
+repo's release workflow.
+
 ### With Go
 
 If you have [Go](https://go.dev/dl/) 1.27 or newer:

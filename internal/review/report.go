@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/QueenRose4444/gemini-runner/internal/job"
+	"github.com/QueenRose4444/gemini-runner/internal/text"
 )
 
 // permission is one line of events.jsonl with kind "permission".
@@ -65,11 +67,13 @@ func Report(jobDir, task string, st job.Status, b Baseline, c Changes, final str
 
 	fmt.Fprintf(&w, "\n## Changes\n\n")
 	switch {
+	case len(c.Tampered) > 0:
+		w.WriteString(tamperWarning(b, c.Tampered))
+		if !b.Git {
+			fmt.Fprintf(&w, "\n%s\n", b.Note)
+		}
 	case !b.Git:
 		fmt.Fprintf(&w, "%s\n", b.Note)
-	case len(c.Tampered) > 0:
-		fmt.Fprintf(&w, "**WARNING: the repository's git files changed during the job: %s.** They can make git run programs, so the runner ran no git command afterwards and did not start the review. Inspect them in `%s` before running any git command in this repository.\n",
-			strings.Join(c.Tampered, ", "), b.GitDir)
 	case len(c.Files) == 0:
 		fmt.Fprintf(&w, "No files changed.\n")
 	default:
@@ -77,6 +81,10 @@ func Report(jobDir, task string, st job.Status, b Baseline, c Changes, final str
 	}
 	if b.Git && b.Note != "" {
 		fmt.Fprintf(&w, "\nNote: %s\n", b.Note)
+	}
+	if len(c.Ignored) > 0 {
+		fmt.Fprintf(&w, "\nGitignored files written during the job (not in the patch): %s%s\n",
+			strings.Join(c.Ignored, ", "), ifs(c.IgnoredMore > 0, fmt.Sprintf(" and %d more", c.IgnoredMore)))
 	}
 	if len(b.Dirty) > 0 {
 		fmt.Fprintf(&w, "\nAlready modified before the job (not in the patch unless changed again): %s\n", strings.Join(b.Dirty, ", "))
@@ -102,6 +110,52 @@ func Report(jobDir, task string, st job.Status, b Baseline, c Changes, final str
 	return w.String()
 }
 
+// tamperWarning says which git files changed and where to inspect them:
+// entries for a nested repository start with its folder ("sub/dir: config"),
+// the others belong to the job's own repository.
+func tamperWarning(b Baseline, tampered []string) string {
+	var own bool
+	var nested []string
+	seen := map[string]bool{}
+	for _, t := range tampered {
+		in := ""
+		for rel := range b.Nested {
+			if p := filepath.ToSlash(rel) + ": "; strings.HasPrefix(t, p) && len(rel) > len(in) {
+				in = filepath.ToSlash(rel)
+			}
+		}
+		switch {
+		case in == "":
+			own = true
+		case !seen[in]:
+			seen[in] = true
+			nested = append(nested, in)
+		}
+	}
+	var w strings.Builder
+	fmt.Fprintf(&w, "**WARNING: git files changed during the job: %s.** They can make git run programs, so the runner ran no git command afterwards and did not start the review.", strings.Join(tampered, ", "))
+	if own {
+		where := b.GitDir
+		if b.CommonDir != "" && !sameDir(b.CommonDir, b.GitDir) {
+			where += "` and `" + b.CommonDir
+		}
+		if where == "" {
+			where = filepath.Join(b.Top, ".git")
+		}
+		file := ""
+		if _, ok := b.GitFiles[".git (file)"]; ok {
+			file = fmt.Sprintf(" (and the `.git` file in `%s`)", b.Top)
+		}
+		fmt.Fprintf(&w, " Entries without a folder belong to the job's repository: inspect `%s`%s before running any git command in it.", where, file)
+	}
+	if len(nested) > 0 {
+		sort.Strings(nested)
+		fmt.Fprintf(&w, " Entries starting with a folder belong to the repository in that folder (inside `%s`): inspect the git folder of each (%s) before running any git command there.", b.Root, "`"+strings.Join(nested, "`, `")+"`")
+	}
+	w.WriteString("\n")
+	return w.String()
+}
+
 func ifs(c bool, s string) string {
 	if c {
 		return s
@@ -110,11 +164,7 @@ func ifs(c bool, s string) string {
 }
 
 func cell(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = text.OneLine(s, n)
 	s = strings.ReplaceAll(s, "|", `\|`)
-	s = strings.ReplaceAll(s, "`", "'")
-	if len(s) > n {
-		s = s[:n] + "…"
-	}
-	return s
+	return strings.ReplaceAll(s, "`", "'")
 }

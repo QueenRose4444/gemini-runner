@@ -39,16 +39,24 @@ type Review struct {
 
 // Config is every setting the runner reads.
 type Config struct {
-	Review            Review       `json:"review"`
-	AgyExe            string       `json:"agyExe"`
-	Model             string       `json:"model"`
-	Effort            string       `json:"effort"`
-	Mode              string       `json:"mode"`
-	JobsDir           string       `json:"jobsDir"`
-	JobTimeoutMinutes int          `json:"jobTimeoutMinutes"`
-	MaxDenies         int          `json:"maxDenies"`
-	Ask               Ask          `json:"ask"`
-	Rules             policy.Rules `json:"rules"`
+	Review            Review `json:"review"`
+	AgyExe            string `json:"agyExe"`
+	Model             string `json:"model"`
+	Effort            string `json:"effort"`
+	Mode              string `json:"mode"`
+	JobsDir           string `json:"jobsDir"`
+	JobTimeoutMinutes int    `json:"jobTimeoutMinutes"`
+	MaxDenies         int    `json:"maxDenies"`
+	// MaxRedirects caps the judge's "do this instead" answers, which are
+	// not refusals and so do not count toward MaxDenies.
+	MaxRedirects int `json:"maxRedirects"`
+	// SurfaceCheck: once build, test or tool-config files changed during
+	// the job, safe-listed commands go to the judge with the diff. "config"
+	// (build scripts, package scripts, tool config), "tests" (config plus
+	// test files) or "off".
+	SurfaceCheck string       `json:"surfaceCheck"`
+	Ask          Ask          `json:"ask"`
+	Rules        policy.Rules `json:"rules"`
 	// ExtraSafe is added to Rules.Safe (so a config file can extend the
 	// defaults instead of replacing them).
 	ExtraSafe []string `json:"extraSafe"`
@@ -60,13 +68,14 @@ var DefaultSafe = []string{
 	// Only checked after the line is plain (no quotes, braces, parentheses,
 	// $, @, redirects to files) and every path argument is inside the project.
 	// Note: test and build commands run the project's own code, which the
-	// agent can edit; the review is what catches abuse of that.
+	// agent can edit. The surface check (surfaceCheck) sends them to the
+	// judge once build or tool config changed; see docs/how-it-works.md.
 	//
 	// No PowerShell cmdlets and no shell readers (cat, ls, rg, ...): cmdlet
 	// arguments can be provider paths (FileSystem::, Env:, HKCU:), arrays
-	// or come from the pipeline, which text checks cannot follow (second
-	// review, 3 Dec). Gemini reads files with its own view_file, grep_search
-	// and list_dir tools, which need no command.
+	// or come from the pipeline, which text checks cannot follow. Gemini
+	// reads files with its own view_file, grep_search and list_dir tools,
+	// which need no command.
 	`go (build|test|vet|fmt|version|doc)( .*)?`,
 	`go env( [A-Z0-9_ ]+)?`,
 	`go mod (tidy|verify|why|graph)( .*)?`,
@@ -85,12 +94,29 @@ var DefaultSafe = []string{
 	`Out-Null`,
 }
 
+// DefaultAskIf: options that move a safe-listed tool to another folder or
+// another config file, where the surface and repository checks do not look.
+// A segment with one is asked instead of allowed.
+var DefaultAskIf = []string{
+	`\bgo(\.exe)?\s.*\s((?-i:-C)(\s|=|$)|-modfile\b)`,
+	`\b(npm|pnpm|yarn)\s.*\s(--prefix|--dir|--cwd|(?-i:-C)(\s|=|$)|--userconfig|--globalconfig|--script-shell|--node-options|--workspace-root)`,
+	`\bcargo(\.exe)?\s.*\s(--manifest-path|(?-i:-Z)|(?-i:-C)(\s|=|$))`,
+	`\bgolangci-lint\s.*\s((?-i:-c)|--config)`,
+}
+
+// gitOpts matches git's options before the subcommand, -C <dir> and other
+// options that take a separate value included.
+const gitOpts = `\bgit(\.exe)?\s+((?-i:-C)\s+("[^"]*"|'[^']*'|\S+)\s+|--(namespace|config-env|exec-path|super-prefix|list-cmds)\s+\S+\s+|-\S+\s+)*`
+
 // DefaultDeny: never allowed, whoever asks. Matched anywhere in the line.
 var DefaultDeny = []string{
 	// tree-changing git (only the orchestrating chat commits)
-	`\bgit(\.exe)?\s+(-\S+\s+)*(commit|push|reset|checkout|switch|restore|stash|rebase|merge|pull|fetch|clean|rm|mv|cherry-pick|revert|am|apply|tag|worktree|submodule|filter-branch|filter-repo|update-ref|update-index|gc|prune|reflog\s+expire|init|clone|remote|config)\b`,
-	`\bgit(\.exe)?\s+branch\s+(-\S*[dDmMcCf]|--delete|--move|--force)`,
-	`\bgit(\.exe)?\s+-c\b`,
+	// (options before the subcommand are skipped, -C <dir> with its value)
+	gitOpts + `(commit|push|reset|checkout|switch|restore|stash|rebase|merge|pull|fetch|clean|rm|mv|cherry-pick|revert|am|apply|tag|worktree|submodule|filter-branch|filter-repo|update-ref|update-index|gc|prune|reflog\s+expire|init|clone|remote|config)\b`,
+	gitOpts + `branch\s+(-\S*[dDmMcCf]|--delete|--move|--force)`,
+	// -c sets config for one call (lower case only: -C <dir> is harmless)
+	gitOpts + `(?-i:-c)(\s|$)`,
+	`\bgit(\.exe)?\b.*\s--config-env\b`,
 	// git options that write files or run programs
 	// (abbreviated long options and the attached -O<pager> form included)
 	`\bgit(\.exe)?\b.*\s(--(out|open|ext|exec|git-d|work-t|upload|receive|textc)\S*|(?-i:-O)\S*)`,
@@ -98,7 +124,7 @@ var DefaultDeny = []string{
 	`\brg(\.exe)?\b.*\s--(pre|hostname-bin)\b`,
 	// go: external linker and file overlays; cargo: config overrides
 	`\bgo(\.exe)?\b.*-(extld|extldflags|overlay)\b`,
-	`\bcargo(\.exe)?\b.*\s(--config|-Z)\b`,
+	`\bcargo(\.exe)?\b.*\s(--config|(?-i:-Z))`,
 	`\bgo(\.exe)?\s+env\s+.*-[wu]\b`,
 	// publishing and uploads
 	`\b(npm|pnpm|yarn|cargo)\s+publish\b`,
@@ -141,6 +167,8 @@ func Default() Config {
 		JobsDir:           "",
 		JobTimeoutMinutes: 90,
 		MaxDenies:         8,
+		MaxRedirects:      20,
+		SurfaceCheck:      "config",
 		Ask: Ask{
 			Via:            "claude",
 			Model:          "sonnet",
@@ -149,7 +177,8 @@ func Default() Config {
 			ClaudeExe:      "claude",
 		},
 		Review: Review{Via: "claude", Model: "opus", Effort: "medium", TimeoutMinutes: 15},
-		Rules:  policy.Rules{Safe: append([]string(nil), DefaultSafe...), Deny: append([]string(nil), DefaultDeny...)},
+		Rules: policy.Rules{Safe: append([]string(nil), DefaultSafe...), Deny: append([]string(nil), DefaultDeny...),
+			AskIf: append([]string(nil), DefaultAskIf...)},
 	}
 }
 
@@ -184,8 +213,8 @@ func Load(path string) (Config, error) {
 }
 
 // resolveShim turns an npm .cmd shim into the exe it calls. Go runs a .cmd
-// through cmd.exe, which cuts arguments at newlines and mangles quotes
-// (measured 3 Dec: the judge prompt came back as non-JSON).
+// through cmd.exe, which cuts arguments at newlines and mangles quotes (the
+// judge prompt came back as non-JSON).
 func resolveShim(exe string) string {
 	p, err := exec.LookPath(exe)
 	if err != nil {

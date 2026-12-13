@@ -191,3 +191,48 @@ func TestRunWithFakeAgent(t *testing.T) {
 		t.Errorf("output:\n%s", out.String())
 	}
 }
+
+type recordAsker struct{ qs []ask.Question }
+
+func (a *recordAsker) Ask(_ context.Context, q ask.Question) (ask.Answer, error) {
+	a.qs = append(a.qs, q)
+	return ask.Answer{Decision: "allow", Reason: "fine", By: "test", Cost: 0.01}, nil
+}
+
+// Once build or test config changed, a safe-listed command goes to the judge
+// with the diff instead of running at once.
+func TestSurfaceChangeAsksJudge(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_AGENT", "1")
+	c := config.Default()
+	c.AgyExe = exe
+	c.JobsDir = t.TempDir()
+	c.Finish()
+	var out bytes.Buffer
+	j, err := job.Create(c.JobsDir, "surface", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	a := &recordAsker{}
+	surface := func(int) ([]string, string, string) {
+		return []string{"package.json"}, `+ "test": "git push"`, "k1"
+	}
+	st, err := runner.Run(context.Background(), runner.Options{Cfg: c, Folder: t.TempDir(), Task: "t", Job: j,
+		Asker: a, Surface: surface})
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out.String())
+	}
+	if len(a.qs) != 1 || a.qs[0].Action != "go test ./..." || !strings.Contains(a.qs[0].Diff, "git push") ||
+		!strings.Contains(a.qs[0].Why, "package.json") {
+		t.Fatalf("questions %+v\n%s", a.qs, out.String())
+	}
+	// git push is still denied by the deny list, without asking
+	if st.State != "finished" || st.Permissions.Allowed != 1 || st.Permissions.Denied != 1 || st.Permissions.Asked != 1 ||
+		st.Permissions.AskedCost != "$0.0100" {
+		t.Fatalf("status %+v\n%s", st, out.String())
+	}
+}

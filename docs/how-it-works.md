@@ -45,6 +45,33 @@ So the current rules allow only very plain lines of native build and test tools,
 files with its own tools instead. Every one of those bypasses is a test case in
 `internal/policy/policy_test.go`, and none of them is approved without asking.
 
+## Build and test commands run project code
+
+The safe list can only judge what Gemini *types*. In `accept-edits` mode Gemini writes project files
+without asking, and the safe-listed tools then run those files: a `package.json` script, a
+`conftest.py`, a `.cargo/config.toml` runner, a `go.mod` toolchain line, a `build.rs`. Both external
+reviews (December 2026) found this; the deny list's command-line flag blocks (`pytest -p`,
+`cargo --config`, `go -toolexec`) all have file-based equivalents.
+
+What the runner does about it:
+
+- **Surface check** (`surfaceCheck`, default `config`). At the start it records the build, test and
+  tool-config files (by name: `package.json`, `.npmrc`, `pyproject.toml`, `conftest.py`, `Cargo.toml`,
+  `.cargo/*`, `build.rs`, `go.mod`, `go.work`, `Makefile`, `.golangci.*`, JS tool configs, …;
+  `tests` mode adds test files). Before allowing a safe-listed command that runs project code (not plain
+  git, `pwd` or the output filters) it looks again; if any changed, the command goes to the judge
+  with the diff of those files, and a command that was going to the judge anyway carries the diff
+  too. Each changed file gets a fair share of the diff. An approval is remembered for the same
+  command and the same set of changes. Dependency folders (`node_modules`, `target`, `.venv`, …)
+  are not searched, so a command that runs in or names one is asked. Measured 13 Dec 2026: the check takes 25 ms per command on a
+  medium Go project (blops3) and under 1 ms on a small one; the start-of-job scan 30 ms to 3.3 s.
+- **Untrusted text is fenced.** The command, Gemini's own description, its recent tool titles and
+  the diff go to the judge between `<<<AGENT-TEXT` / `AGENT-TEXT>>>` markers, and the judge is told
+  that text inside them is data, not instructions.
+- **What it cannot do.** Any source file can run code during a test (Go `init`, Rust, JS modules),
+  so a hostile agent can always get code run. That needs a sandbox, not a better filter; see the
+  README's safety notes.
+
 ## Code layout
 
 | Package | Does |
@@ -54,11 +81,12 @@ files with its own tools instead. Every one of those bypasses is a test case in
 | `internal/runner` | the job loop: session setup, permission requests, inbox, follow-ups after refusals |
 | `internal/policy` | the plain-line check, safe list, deny list, path checks |
 | `internal/ask` | the judge: `claude -p` with a JSON schema, the question-file mode, deny-all |
-| `internal/review` | git baseline and diff, the git-file tamper check, `report.md`, the Claude review |
+| `internal/review` | git baseline and diff, the git-file tamper check, nested-repository check, surface check, `report.md`, the Claude review |
+| `internal/text` | cutting text without splitting a character |
 | `internal/job` | the job folder, status, event log, inbox |
 | `internal/config` | defaults, the config file, finding `agy` and `claude` |
 | `internal/update` | GitHub Releases self-updater with SHA-256 verification |
-| `internal/proc` | hiding console windows and ending the process tree on Windows |
+| `internal/proc` | hiding console windows, ending the process tree (Windows: taskkill /T; elsewhere: the process group) |
 | `skills/gemini-runner/SKILL.md` | bundled Claude Code skill (embedded into the binary) |
 
 The runner tests use the test binary itself as a fake `agy acp` (run with `FAKE_AGENT=1`), so they
