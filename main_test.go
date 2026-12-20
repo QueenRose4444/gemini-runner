@@ -105,7 +105,7 @@ func TestValidateRun(t *testing.T) {
 		{"review bogus", mk(func(c *config.Config) { c.Review.Via = "bogus" }), `--review must be claude, chat or none, not "bogus"`},
 		{"effort xhigh", mk(func(c *config.Config) { c.Effort = "xhigh" }), ""},
 		{"effort empty is skipped by the runner", mk(func(c *config.Config) { c.Effort = "" }), ""},
-		{"effort bogus", mk(func(c *config.Config) { c.Effort = "huge" }), `--effort must be low, medium, high, xhigh or max, not "huge"`},
+		{"effort bogus", mk(func(c *config.Config) { c.Effort = "huge" }), `--effort must be low, medium, high or xhigh, not "huge"`},
 		{"mode plan", mk(func(c *config.Config) { c.Mode = "plan" }), ""},
 		{"mode default", mk(func(c *config.Config) { c.Mode = "default" }), ""},
 		{"mode accept-edits", mk(func(c *config.Config) { c.Mode = "accept-edits" }), ""},

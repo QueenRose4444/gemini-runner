@@ -270,7 +270,8 @@ func (r *run) main(ctx context.Context) error {
 		return fmt.Errorf("initialize: %w", err)
 	}
 	var sess struct {
-		SessionID string `json:"sessionId"`
+		SessionID     string         `json:"sessionId"`
+		ConfigOptions []configOption `json:"configOptions"`
 	}
 	servers := []any{}
 	if r.o.MCP != nil {
@@ -301,6 +302,9 @@ func (r *run) main(ctx context.Context) error {
 	for _, kv := range [][2]string{{"model", c.Model}, {"thought_level", c.Effort}} {
 		if kv[1] == "" {
 			continue
+		}
+		if err := checkOffered(sess.ConfigOptions, kv[0], kv[1]); err != nil {
+			return err
 		}
 		if err := client.Call(setup, "session/set_config_option", map[string]any{"sessionId": r.sid, "configId": kv[0], "value": kv[1]}, nil); err != nil {
 			return fmt.Errorf("set %s=%s: %w", kv[0], kv[1], err)

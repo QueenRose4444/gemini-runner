@@ -11,6 +11,10 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ### Fixed
 
+- `--model` and `--effort` are checked against the list the running agy offers, so a name agy does
+  not know ends the job at once with the list it does offer (no prompt sent). agy 1.6 dropped the
+  `max` thinking level, so `--effort` and `effort` accept low, medium, high and xhigh; it added
+  `gemini-helium`, which works as `--model gemini-helium`.
 - install.ps1 runs inside a script block (nothing stays set in your PowerShell window), adds its
   folder to the user PATH in the registry without expanding other entries or changing the value's
   type, moves a running exe aside before copying, checks that each step ran, and says plainly when

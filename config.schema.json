@@ -30,7 +30,7 @@
     },
     "model": { "type": "string", "description": "The Gemini model for jobs." },
     "effort": {
-      "enum": ["low", "medium", "high", "xhigh", "max"],
+      "enum": ["low", "medium", "high", "xhigh"],
       "description": "The Gemini effort for jobs."
     },
     "mode": {
