@@ -4,6 +4,15 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-20
+
+### Fixed
+
+- MCP rules match again with agy 1.6, which adds `_` and 8 hex digits to each server's name in the
+  tool calls it reports (`blender_19a4f835`). Before this, `mcp.allow` and `mcp.deny` matched nothing
+  on agy 1.6: allowed tools went to the judge, and denied tools went to the judge instead of being
+  refused.
+
 ## [0.6.1] - 2026-12-20
 
 ### Added
@@ -210,7 +219,8 @@ First release: runs Gemini through `agy acp` with a safe list, a deny list and a
 everything else; mid-job messages; diff, report and a read-only Claude review after the job;
 installers, self-update and a bundled Claude Code skill.
 
-[Unreleased]: https://github.com/QueenRose4444/gemini-runner/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/QueenRose4444/gemini-runner/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/QueenRose4444/gemini-runner/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/QueenRose4444/gemini-runner/compare/v0.6.0...v0.6.1
 [0.3.0]: https://github.com/QueenRose4444/gemini-runner/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/QueenRose4444/gemini-runner/compare/v0.1.0...v0.2.0

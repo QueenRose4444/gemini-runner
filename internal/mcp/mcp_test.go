@@ -51,6 +51,17 @@ func TestResolve(t *testing.T) {
 	if got := s.Name("other", "x"); got != "?/other/x" {
 		t.Errorf("Name of an unknown server = %q", got)
 	}
+	// agy 1.6.1 (2026-12-20) reports ServerName "blender_19a4f835" for a server
+	// configured as "blender"; the deny rule must still match
+	if got := s.Name("my_api_19a4f835", "delete_all"); got != "my_api/delete_all" || s.Verdict(got) != "deny" {
+		t.Errorf("Name with agy's hash suffix = %q (%s)", got, s.Verdict(got))
+	}
+	if got, _ := s.Split("mcp_my_api_19a4f835_delete_all"); got != "my_api/delete_all" {
+		t.Errorf("Split with agy's hash = %q", got)
+	}
+	if got := s.Name("other_19a4f835", "x"); got != "?/other_19a4f835/x" {
+		t.Errorf("unknown server with a hash = %q", got)
+	}
 	if _, ok := s.Split("run_command"); ok {
 		t.Error("run_command is not an MCP tool")
 	}

@@ -145,6 +145,9 @@ func (s *Session) Split(tool string) (name string, ok bool) {
 	if s != nil {
 		for _, n := range s.names {
 			if t, ok := strings.CutPrefix(rest, n+"_"); ok && t != "" {
+				if m := hashPrefix.FindString(t); m != "" && len(t) > len(m) {
+					t = t[len(m):]
+				}
 				return n + "/" + t, true
 			}
 		}
@@ -158,14 +161,25 @@ func (s *Session) Split(tool string) (name string, ok bool) {
 // with a leading "?/".
 func (s *Session) Name(server, tool string) string {
 	if s != nil {
+		base := hashSuffix.ReplaceAllString(server, "")
 		for _, n := range s.names {
-			if strings.EqualFold(n, server) {
+			if strings.EqualFold(n, server) || strings.EqualFold(n, base) {
 				return n + "/" + tool
 			}
 		}
 	}
 	return "?/" + server + "/" + tool
 }
+
+// agy 1.6 adds "_" and 8 hex digits to each server's name in the tool calls
+// it reports (blender_19a4f835 for a server configured as blender). The rules
+// are written against the configured name, so the suffix is removed before
+// matching; without that, mcp.deny would not match and a denied tool would go
+// to the judge.
+var (
+	hashSuffix = regexp.MustCompile(`_[0-9a-fA-F]{8}$`)
+	hashPrefix = regexp.MustCompile(`^[0-9a-fA-F]{8}_`)
+)
 
 // Verdict is the rules' answer for "server/tool": "deny", "allow" or "ask".
 func (s *Session) Verdict(name string) string {
