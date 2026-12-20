@@ -4,10 +4,15 @@ All notable changes are listed here. Versions follow [semantic versioning](https
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-20
+
 ### Added
 
 - docs/usage.md "Choosing a model" and a line in the Claude skill: which model and effort to use
   for small, normal and hard jobs, with the same-price alternatives.
+- The model guide uses Artificial Analysis's December index (v5.1) and adds Gemini Helium as the
+  faster same-price alternative one effort step up; it says why the orchestrator models and swarms
+  are not suggested.
 
 ### Fixed
 
@@ -205,7 +210,8 @@ First release: runs Gemini through `agy acp` with a safe list, a deny list and a
 everything else; mid-job messages; diff, report and a read-only Claude review after the job;
 installers, self-update and a bundled Claude Code skill.
 
-[Unreleased]: https://github.com/QueenRose4444/gemini-runner/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/QueenRose4444/gemini-runner/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/QueenRose4444/gemini-runner/compare/v0.6.0...v0.6.1
 [0.3.0]: https://github.com/QueenRose4444/gemini-runner/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/QueenRose4444/gemini-runner/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/QueenRose4444/gemini-runner/releases/tag/v0.1.0

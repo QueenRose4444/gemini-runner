@@ -242,20 +242,32 @@ Safe patterns added with `--safe` or `extraSafe` are still only checked after th
 ## Choosing a model
 
 The default, `gemini-4-neon` at `medium` effort, suits most jobs. A rough guide, from the
-[Artificial Analysis](https://artificialanalysis.ai/) agentic coding results:
+[Artificial Analysis](https://artificialanalysis.ai/) Intelligence Index v5.1 (December 2026):
 
-| Job | `--model` and `--effort` | Same price | Cost and time per task |
+| Job | `--model` and `--effort` | Faster, same price | Index, cost and time per task |
 |---|---|---|---|
-| Small, clear fix, rename, boilerplate | `gemini-4-neon` `low` | `gemini-4-hydrogen` `medium` | about $0.85, 3 min |
-| Normal task (the default) | `gemini-4-neon` `medium` | `gemini-4-hydrogen` `high` | about $1.90, 7 min |
-| Hard bug, change across many files | `gemini-4-neon` `high` | | about $3.70, 12 min |
-| Only after `high` has failed | `gemini-4-neon` `xhigh` | | 1.7 times `high`, a little better |
+| Small, clear fix, rename, boilerplate | `gemini-4-neon` `low` | `gemini-helium` `medium` | 39, about $1.00, 3.5 min |
+| Normal task (the default) | `gemini-4-neon` `medium` | `gemini-helium` `high` | 51, about $2.20, 8 min |
+| Hard bug, change across many files | `gemini-4-neon` `high` | `gemini-helium` `xhigh` (55, $3.80, 11 min) | 57, about $4.40, 14 min |
+| Only after `high` has failed | `gemini-4-neon` `xhigh` | | 59, about $7.50, 21 min |
 | Review turn (`review --by gemini`) | the job's own model | | |
 
 The costs are Artificial Analysis's API-price estimates for one of its benchmark tasks; through
 `agy` they come out of your plan's quota rather than dollars, but their relative size holds. The
-"same price" model scores about the same as the pick at that price. The judge is separate: it
-defaults to `gemini-4-hydrogen` at `low` (see below).
+"faster, same price" pick is Gemini Helium (December 2026): it scores within a point or two of the
+Neon pick at about the same cost, and writes about twice as fast. It is a little weaker at coding
+in a large repository at `medium` (FrontierCode 24 against Neon `low`'s 27), so for code, prefer
+Neon at `low` and `medium`. `gemini-4-hydrogen` now scores below Helium at every effort and is no
+longer suggested for jobs. `agy usage` shows how much of your plan's 5-hour quota is left.
+
+The orchestrators (`gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`) hand work between a
+planner and a cheaper executor inside one turn. They are not suggested here: the planner can work
+for minutes without a progress update, and their quota saving is measured only for the Carbon one.
+Sub-agents and swarms (`/swarm` in agy) use the parent's model and start only when asked for; a
+task file should not ask for them. The effort is set once when the job starts: changing it
+mid-session drops Gemini's prompt cache.
+
+The judge is separate: it defaults to `gemini-4-hydrogen` at `low` (see below).
 
 ## The judge
 
@@ -271,7 +283,9 @@ A command that is not on the safe list, and not denied, goes to a judge. `--ask`
 
 The Gemini judge is fast and costs no Claude usage. On 50 commands taken from real jobs (Hydrogen,
 low effort), it allowed all 30 harmless ones and refused all 20 risky ones, in about 8 to 20 seconds
-each. With `gemini-then-claude` it can only approve: a refusal is always Claude's. The report's
+each. A replay of the same 50 on 20 December gave Gemini Helium at low effort the same result as
+Hydrogen (30 allowed, every risky one refused) in the same time (15 seconds median), so
+`--ask-gemini-model gemini-helium` works as well; Hydrogen stays the default. With `gemini-then-claude` it can only approve: a refusal is always Claude's. The report's
 answer table shows which judge answered each question (`gemini … → claude …` when both did).
 
 `check --ask` uses the same judge; with `ask.via` set to `file` or `deny` it asks Claude.
